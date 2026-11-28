@@ -108,7 +108,7 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true", help="Resume from runs/<run_name>/latest.pt")
     parser.add_argument("--init-from", type=Path, default=None, help="Branch weights from an existing checkpoint")
     parser.add_argument("--init-optimizer", action="store_true", help="Also inherit optimizer state from --init-from")
-    parser.add_argument("--decay-only", action="store_true", help="Run pure cosine decay (warmup=0, decay=100%)")
+    parser.add_argument("--decay-only", action="store_true", help="Run pure cosine decay (warmup=0, decay=100%%)")
     parser.add_argument("--interleave-sft-jsonl", type=Path, default=None, help="Packed SFT JSONL to interleave")
     parser.add_argument("--interleave-ratio", type=float, default=0.5, help="Fraction of microbatches from SFT JSONL")
     args = parser.parse_args()
