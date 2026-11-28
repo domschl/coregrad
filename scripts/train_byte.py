@@ -26,6 +26,7 @@ from coregrad.tokenizer.byte_tok import ByteTokenizer
 from coregrad.train.monitor import RunLogger
 from coregrad.train.optim import build_optimizer
 from coregrad.train.schedule import wsd_lr
+from coregrad.train.trainer import _PackedSFTCycle
 
 _CHUNK_PROBES = (
     "The quick brown fox jumps over the lazy dog.",
@@ -36,8 +37,11 @@ _CHUNK_PROBES = (
 _MULTILINGUAL_CHUNK_PROBES = (
     "The quick brown fox jumps over the lazy dog.",
     "Die schnelle braune Füchsin springt über den faulen Hund.",
-    "Быстрая коричневая лиса перепрыгивает через ленивую собаку.",
+    "Gallia est omnis divisa in partes tres.",
+    "ἄνδρα μοι ἔννεπε, μοῦσα, πολύτροπον, ὃς μάλα πολλὰ πλάγχθη.",
     "الثعلب البني السريع يقفز فوق الكلب الكسول.",
+    "आर्यभटः एकः महान् गणितज्ञः ज्योतिर्विदः च आसीत्।",
+    "༄༅༎མཁས་པའི་ཚུལ་ལ་འཇུག་པའི་སྒོ་ཞེས་བྱ་བའི་བསྟན་བཅོས་བཞུགས་སོ།",
     "敏捷的棕色狐狸跳过了懒惰的狗。",
 )
 
@@ -99,7 +103,13 @@ def main() -> int:
         default=None,
         help="Comma-separated domain=weight pairs (e.g. 'en=0.25,ru=0.25,ar=0.25,zh=0.25')",
     )
-    parser.add_argument("--multilingual-probes", action="store_true", help="Show 5-script UTF-8 chunk probes")
+    parser.add_argument("--multilingual-probes", action="store_true", help="Show multi-script UTF-8 chunk probes")
+    parser.add_argument("--resume", action="store_true", help="Resume from runs/<run_name>/latest.pt")
+    parser.add_argument("--init-from", type=Path, default=None, help="Branch weights from an existing checkpoint")
+    parser.add_argument("--init-optimizer", action="store_true", help="Also inherit optimizer state from --init-from")
+    parser.add_argument("--decay-only", action="store_true", help="Run pure cosine decay (warmup=0, decay=100%)")
+    parser.add_argument("--interleave-sft-jsonl", type=Path, default=None, help="Packed SFT JSONL to interleave")
+    parser.add_argument("--interleave-ratio", type=float, default=0.5, help="Fraction of microbatches from SFT JSONL")
     args = parser.parse_args()
 
     os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
@@ -153,12 +163,67 @@ def main() -> int:
     mixture = _parse_mixture(args.mixture)
     bytes_per_step = args.seq_len * args.micro_batch * args.grad_accum
     total_steps = max(1, args.total_bytes // bytes_per_step)
-    warmup_steps = int(total_steps * args.warmup_fraction)
-    decay_steps = int(total_steps * args.decay_fraction)
+    if args.decay_only:
+        warmup_steps = 0
+        decay_steps = total_steps
+    else:
+        warmup_steps = int(total_steps * args.warmup_fraction)
+        decay_steps = int(total_steps * args.decay_fraction)
+
+    start_step = 0
+    bytes_seen = 0
+    best_bpb = float("inf")
+    latest_ckpt = run_root / "latest.pt"
+    if args.resume and latest_ckpt.exists():
+        ckpt = torch.load(latest_ckpt, map_location=dev, weights_only=False)
+        model.load_state_dict(ckpt["model_state_dict"], strict=True)
+        if "optimizer_state_dict" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        start_step = int(ckpt.get("step", 0))
+        bytes_seen = int(ckpt.get("tokens_seen", start_step * bytes_per_step))
+        best_bpb = float(ckpt.get("best_bpb", float("inf")))
+        print(f"[resume] Loaded {latest_ckpt} at step={start_step:,} ({bytes_seen/1e6:.2f}MB)", flush=True)
+    elif args.init_from is not None:
+        init_p = args.init_from if args.init_from.is_absolute() else (REPO_ROOT / args.init_from)
+        ckpt = torch.load(init_p, map_location=dev, weights_only=False)
+        model.load_state_dict(ckpt["model_state_dict"], strict=True)
+        if args.init_optimizer and "optimizer_state_dict" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        print(
+            f"[init-from] Loaded weights"
+            f"{' + optimizer' if args.init_optimizer else ''} from {init_p}",
+            flush=True,
+        )
 
     loader = MixtureDataLoader(
-        shards_root, weights=mixture, seq_len=args.seq_len, batch_size=args.micro_batch, seed=args.seed, split="train"
+        shards_root,
+        weights=mixture,
+        seq_len=args.seq_len,
+        batch_size=args.micro_batch,
+        seed=args.seed + start_step,
+        split="train",
     )
+    sft_cycle: _PackedSFTCycle | None = None
+    sft_micro = 0
+    if args.interleave_sft_jsonl is not None:
+        sft_p = (
+            args.interleave_sft_jsonl
+            if args.interleave_sft_jsonl.is_absolute()
+            else (REPO_ROOT / args.interleave_sft_jsonl)
+        )
+        sft_cycle = _PackedSFTCycle(
+            sft_p,
+            tokenizer,  # type: ignore[arg-type]
+            seq_len=args.seq_len,
+            batch_size=args.micro_batch,
+            seed=args.seed + 777 + start_step,
+        )
+        sft_micro = max(1, min(args.grad_accum - 1, round(args.grad_accum * args.interleave_ratio)))
+        print(
+            f"[interleave] Loaded {sft_cycle.n_examples:,} SFT examples -> {len(sft_cycle.rows):,} packed rows "
+            f"({sft_micro}/{args.grad_accum} microbatches/step)",
+            flush=True,
+        )
     logger = RunLogger(
         run_root,
         meta={
@@ -180,13 +245,12 @@ def main() -> int:
     print(
         f"Starting {args.run_name} | {mcfg.name} ({model.num_parameters()/1e6:.2f}M params, "
         f"{model.num_parameters(non_embedding=True)/1e6:.2f}M non-emb, eff_L={mcfg.effective_layers}) | "
-        f"opt={args.optimizer} | steps=0..{total_steps:,} ({bytes_per_step:,} B/step -> {args.total_bytes/1e6:,.1f}MB) | "
+        f"opt={args.optimizer} | steps={start_step}..{total_steps:,} ({bytes_per_step:,} B/step -> {args.total_bytes/1e6:,.1f}MB) | "
         f"target_R={mcfg.target_ratio} | device={dev}",
         flush=True,
     )
 
     amp_enabled = dev.type == "cuda"
-    best_bpb = float("inf")
     t_run_start = time.perf_counter()
 
     def _step_vitals() -> tuple[float, float]:
@@ -279,7 +343,8 @@ def main() -> int:
         _set_compiled(True)
         return mean_bpb
 
-    run_eval(0, 0)
+    if start_step == 0:
+        run_eval(0, 0)
     model.train()
     _set_compiled(True)
     if dev.type == "cuda":
@@ -290,9 +355,8 @@ def main() -> int:
     ce_win = 0.0
     ratio_win = 0.0
     steps_win = 0
-    bytes_seen = 0
 
-    for step in range(1, total_steps + 1):
+    for step in range(start_step + 1, total_steps + 1):
         lr = wsd_lr(
             step - 1,
             total_steps=total_steps,
@@ -307,8 +371,11 @@ def main() -> int:
 
         step_ce = 0.0
         step_r = 0.0
-        for _ in range(args.grad_accum):
-            x, y = loader.next_batch(device=dev)
+        for mb_i in range(args.grad_accum):
+            if sft_cycle is not None and mb_i < sft_micro:
+                x, y = sft_cycle.next_batch(device=dev)
+            else:
+                x, y = loader.next_batch(device=dev)
             with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp_enabled):
                 _, loss, aux = model(x, y, return_aux=True)  # type: ignore[misc]
                 assert loss is not None
