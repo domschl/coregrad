@@ -329,7 +329,8 @@ function plotSVG(svgId, legendId, series, opts={}) {
     const d = s.pts.map((p, idx) => `${idx===0?"M":"L"}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(" ");
     const op = s.opacity ?? 1.0;
     const sw = s.width ?? 2;
-    html += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${sw}" stroke-opacity="${op}" />`;
+    const dash = s.dash ? ` stroke-dasharray="${s.dash}"` : "";
+    html += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${sw}" stroke-opacity="${op}"${dash} />`;
     if (s.pts.length <= 40) {
       for (const p of s.pts) {
         html += `<circle cx="${sx(p[0]).toFixed(1)}" cy="${sy(p[1]).toFixed(1)}" r="2.6" fill="${s.color}" />`;
@@ -437,12 +438,18 @@ function renderRun(payload) {
 
   const domains = new Set();
   for (const e of evals) Object.keys(e.domain_bpb || {}).forEach(d => domains.add(d));
+  const trainedSet = meta.mixture ? new Set(Object.keys(meta.mixture)) : null;
   const bpbSeries = [
     { label: "mean_bpb", color: "#ffffff", width: 2.5, pts: evals.map(e => [e.tokens/1e6, e.mean_bpb]) },
   ];
   [...domains].sort().forEach((d, idx) => {
+    const isZeroShot = trainedSet !== null && !trainedSet.has(d);
     bpbSeries.push({
-      label: d, color: COLORS[idx % COLORS.length], width: 1.8,
+      label: isZeroShot ? `${d} (0-shot)` : d,
+      color: COLORS[idx % COLORS.length],
+      width: isZeroShot ? 1.4 : 1.9,
+      opacity: isZeroShot ? 0.55 : 1.0,
+      dash: isZeroShot ? "5,4" : "",
       pts: evals.filter(e => e.domain_bpb && e.domain_bpb[d] !== undefined).map(e => [e.tokens/1e6, e.domain_bpb[d]]),
     });
   });
