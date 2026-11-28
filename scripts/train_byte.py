@@ -37,6 +37,7 @@ _CHUNK_PROBES = (
 _MULTILINGUAL_CHUNK_PROBES = (
     "The quick brown fox jumps over the lazy dog.",
     "Die schnelle braune Füchsin springt über den faulen Hund.",
+    "Le renard brun rapide saute par-dessus le chien paresseux.",
     "Gallia est omnis divisa in partes tres.",
     "ἄνδρα μοι ἔννεπε, μοῦσα, πολύτροπον, ὃς μάλα πολλὰ πλάγχθη.",
     "الثعلب البني السريع يقفز فوق الكلب الكسول.",
