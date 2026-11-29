@@ -412,6 +412,32 @@ To determine how much active capacity `coregrad-Byte` needs to support multiple 
 3. **Zero-Tokenizer 4-Script Generation Validity:** Prompting `stage0_55m_k4_4script` across English, Russian (2B Cyrillic), Arabic (2B RTL), and Chinese (3B CJK) produced **100% valid internal UTF-8 multi-byte sequences** with coherent, script-native prose from only `150 MB`/language (`~37M` BPE-equiv tokens/lang).
 4. **Right-Sized Stage 1 Flagship Prediction:** Because same-script languages cost $\gamma_{\text{same}} \approx 0.1$ and distinct scripts cost $\gamma_{\text{script}} \approx 0.35$, our **`54.72M` (`d=768`, `5.28 GB` VRAM, `117k B/s`)** uniform `CoreGradByteLM` already has headroom for **5–6 distinct scripts (`~8–10` languages)** — and scaling one step further to **`~75M` (`d=896`)** leaves comfortable margin for 6+ scripts + `coregrad-DSL` + on-demand continual language expansion while still fitting comfortably on one 12 GB RTX 4070 Ti!
 
+### 5.4 Phase 5.3B Stage 1A — `coregrad-75m-byte` (`9` Languages / `6` Scripts + Reasoning Anchor, `4.0 GB` WSD Plateau)
+
+Trained our empirically right-sized **`coregrad-75m-hnet-v2-conv`** ([`model_75m_hnet_v2_conv.yaml`](../configs/model_75m_hnet_v2_conv.yaml), **`74.73M` total / `74.47M` active non-emb = `99.7%` compute**, uniform `d=896`, `14Q/7KV`, `2+4×3+2` Outer GRU, residual-init `Conv1d(k=4)`, `chunk_bucket=64`) on a 100% public, reproducible `5.01 GB` 12-domain UTF-8 corpus (`en` `14%`, `de` `7%`, `fr` `7%`, `la` Lorem-filtered `6%`, `grc` Classical/Polytonic Greek `6%`, `ar` `6%`, `sa` Sanskrit Devanagari `6%`, `bo` Tibetan `7%`, `zh` Chinese `6%`, plus `code` `15%`, `finemath` `10%`, `cosmo` `10%`) for **`4.00 GB` (`7,629` steps, flat WSD plateau `decay_fraction=0.0`, `804.7 min`, `82.2k B/s`, `6.55 GB` VRAM)**:
+
+- **Overall Plateau Vitals (Zero LR Decay Yet!):** `mean_bpb = 1.1414` (`L=4096`) → **`1.1272` zero-shot at `L=8,192`** (`−0.0142 BPB`, **12/12 domains improved**!); English grammar `90.6%` (`step 7500`) / `81.2%` (`step 7629`); 4-way `45.8%`; `actRMS = 4.2`, `rep4(T0/T.7) = 44%/8%`, `loop_cos = 0.763`, `gate = 0.91`, Transformer `max wRMS = 0.063–0.072`.
+- **100% Valid UTF-8 Across All 9 Languages / 6 Scripts + Code:** Live `T=0.7` sampling produced `10/10` valid internal UTF-8 streams — including genuine polytonic Ancient Greek breathings/accents, grammatical Sanskrit Devanagari with conjunct ligatures, and coherent Classical Dharma Tibetan prose.
+
+| Domain | Script / Role | `L=4096` BPB | **`L=8192` 0-Shot BPB** | `Δ(8k−4k)` | Learned `R` (B/chk) | `Bits/Chunk` | `MidUTF8%` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`bo`** | Tibetan (3B/ch) | `0.5527` | **`0.5429`** | `−0.0098` | `5.23` | `2.89` | `90.7%` |
+| **`code`** | Reasoning Anchor | `0.6603` | **`0.6123`** | **`−0.0480`** | `3.29` | `2.17` | `0.0%` |
+| **`sa`** | Sanskrit Devanagari (3B/ch) | `0.7489` | **`0.7361`** | `−0.0128` | `4.16` | `3.11` | `83.6%` |
+| **`cosmo`** | Reasoning Anchor | `0.8945` | **`0.8864`** | `−0.0081` | `4.04` | `3.61` | `0.2%` |
+| **`grc`** | Classical Greek (2B/ch) | `0.9297` | **`0.9200`** | `−0.0097` | `3.68` | `3.42` | `41.3%` |
+| **`finemath`** | Reasoning Anchor | `1.0643` | **`1.0416`** | `−0.0227` | `3.09` | `3.29` | `6.4%` |
+| **`ar`** | Arabic (2B/ch) | `1.1440` | **`1.1343`** | `−0.0098` | `3.24` | `3.71` | `28.5%` |
+| **`fr`** | French (Latin) | `1.2370` | **`1.2234`** | `−0.0136` | `3.65` | `4.52` | `6.1%` |
+| **`en`** | English (Latin) | `1.2880` | **`1.2785`** | `−0.0095` | `3.52` | `4.54` | `0.2%` |
+| **`de`** | German (Latin) | `1.4804` | **`1.4705`** | `−0.0099` | `3.49` | `5.16` | `2.9%` |
+| **`la`** | Classical Latin | `1.5802` | **`1.5732`** | `−0.0070` | `3.20` | `5.05` | `0.0%` |
+| **`zh`** | Chinese Han (3B/ch) | `2.1166` | **`2.1072`** | `−0.0094` | `2.82` | `5.98` | `74.7%` |
+
+**Key Information-Theoretic & Router Discoveries:**
+1. **UTF-8 Expansion Explains Cross-Script BPB Spread:** Raw BPB reflects bytes-per-character (`2.76–2.90` for `sa`/`bo` → `1.63–2.10 bits/char`, matching Latin's `1.63 bits/char`; `2.70` for `zh` → `5.79 bits/Hanzi` ≈ `~7 bits/word`, matching English's `~7.2 bits/word`). On normalized compression (`BPB / H0`), `zh` (`0.356`) actually slightly outperforms `la` (`0.362`).
+2. **H-Net Self-Adapted `R` Across Scripts & Discovered Causal End-of-Character Placement:** Purely from gradients, the router stretched low-entropy Tibetan (`5.23 B/chunk`) and Sanskrit (`4.16`) while shrinking high-entropy Chinese to `2.82 B/chunk` (~1 Hanzi/chunk) — and placed `75–91%` of multi-byte boundaries on final UTF-8 continuation bytes so the completed character vector `h[b_last]` enters the global `4×3` Outer-GRU core! Still, `Bits/Chunk` spans `2.17–5.98` (`2.75×` spread), leaving clear headroom for **entropy-adaptive (constant-bits/chunk)** or **2-stage hierarchical H-Net** A/B tests.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.
