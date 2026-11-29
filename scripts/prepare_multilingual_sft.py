@@ -21,7 +21,7 @@ from coregrad.tools import (
     Turn,
     format_tool_call,
 )
-from coregrad.tools.dsl import eval_dsl
+from coregrad.tools.dsl import safe_dsl as eval_dsl
 
 # Language templates: (calc_arith, calc_sum_range, calc_solve, search_q, answer_fmt, abstain_fmt)
 _LANG_TEMPLATES: dict[str, dict[str, str]] = {
