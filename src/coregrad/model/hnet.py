@@ -652,7 +652,12 @@ class CoreGradByteLM(nn.Module):
         ce_loss: torch.Tensor | None = None
         total_loss: torch.Tensor | None = None
         if targets is not None:
-            if self.training and self.cfg.target_bits_per_chunk > 0.0 and self.cfg.n_stages == 1:
+            if (
+                self.training
+                and self.cfg.target_bits_per_chunk > 0.0
+                and self.cfg.n_stages == 1
+                and bool((targets != -100).all())
+            ):
                 tok_ce = F.cross_entropy(
                     logits.reshape(-1, logits.size(-1)),
                     targets.reshape(-1),
