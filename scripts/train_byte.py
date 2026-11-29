@@ -111,6 +111,12 @@ def main() -> int:
     parser.add_argument("--decay-only", action="store_true", help="Run pure cosine decay (warmup=0, decay=100%%)")
     parser.add_argument("--interleave-sft-jsonl", type=Path, default=None, help="Packed SFT JSONL to interleave")
     parser.add_argument("--interleave-ratio", type=float, default=0.5, help="Fraction of microbatches from SFT JSONL")
+    parser.add_argument(
+        "--target-bits-per-chunk",
+        type=float,
+        default=None,
+        help="Override HNetConfig.target_bits_per_chunk (>0 enables per-sequence entropy-adaptive routing)",
+    )
     parser.add_argument("--group", type=str, default=None, help="Optional experiment group name for dashboard overlays")
     args = parser.parse_args()
 
@@ -129,7 +135,11 @@ def main() -> int:
     tokenizer = ByteTokenizer()
 
     mcfg_path = args.model_config if args.model_config.is_absolute() else (REPO_ROOT / args.model_config)
-    mcfg = HNetConfig.from_yaml(mcfg_path, max_seq_len=max(args.seq_len, 4096))
+    mcfg = HNetConfig.from_yaml(
+        mcfg_path,
+        max_seq_len=max(args.seq_len, 4096),
+        target_bits_per_chunk=args.target_bits_per_chunk,
+    )
     model = CoreGradByteLM(mcfg).to(dev)
     raw_enc = list(model.enc_blocks)
     raw_core = list(model.core_blocks)
