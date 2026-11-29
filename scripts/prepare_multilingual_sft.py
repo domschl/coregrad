@@ -19,10 +19,10 @@ from coregrad.tokenizer.special_tokens import CITE_END, CITE_START
 from coregrad.tools import (
     DEFAULT_SYSTEM_PROMPT,
     Turn,
-    eval_dsl,
     format_tool_call,
     format_tool_result,
 )
+from coregrad.tools.dsl import eval_dsl
 
 # Language templates: (calc_arith, calc_sum_range, calc_solve, search_q, answer_fmt, abstain_fmt)
 _LANG_TEMPLATES: dict[str, dict[str, str]] = {
