@@ -7,6 +7,7 @@ import torch
 from coregrad.model.hnet import CoreGradByteLM, HNetConfig, parallel_ema_scan
 from coregrad.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
 from coregrad.tokenizer.special_tokens import CALL_END, CALL_START, USER_END, USER_START
+from coregrad.train.optim import build_optimizer
 
 
 def test_byte_tokenizer_multiscript_and_special_tokens() -> None:
@@ -171,3 +172,116 @@ def test_hnet_v2_asymmetric_and_causal_conv_strict_causality() -> None:
     ):
         p = dict(model.named_parameters())[pname]
         assert p.grad is not None and float(p.grad.abs().sum().item()) > 0.0, f"Zero grad on {pname}"
+
+
+def test_hnet_entropy_adaptive_ratio_loss() -> None:
+    torch.manual_seed(321)
+    cfg = HNetConfig(
+        name="tiny-hnet-entropy",
+        vocab_size=BYTE_VOCAB_SIZE,
+        max_seq_len=128,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        d_ff=64,
+        n_enc=1,
+        n_core=2,
+        n_loops=2,
+        n_dec=1,
+        window_size=32,
+        conv_kernel=4,
+        target_ratio=4.5,
+        target_bits_per_chunk=4.8,
+        min_target_ratio=2.5,
+        max_target_ratio=10.0,
+        ratio_loss_weight=0.03,
+    )
+    model = CoreGradByteLM(cfg)
+    x = torch.randint(32, 122, (2, 48))
+    y = torch.randint(32, 122, (2, 48))
+
+    # Eval returns pure CE loss without ratio_loss term
+    model.eval()
+    with torch.no_grad():
+        _, loss_eval, aux_eval = model(x, y, return_aux=True)  # type: ignore[misc]
+    assert loss_eval is not None and abs(float(loss_eval.item()) - aux_eval["ce_loss"]) < 1e-5
+
+    # Training runs per-sequence adaptive ratio loss with clean gradients to router
+    model.train()
+    _, loss_tr, aux_tr = model(x, y, return_aux=True)  # type: ignore[misc]
+    assert loss_tr is not None and torch.isfinite(loss_tr)
+    assert aux_tr["ratio_loss"] >= 0.0
+    loss_tr.backward()
+    for pname in ("router.q_proj.weight", "router.k_proj.weight", "router.bias"):
+        p = dict(model.named_parameters())[pname]
+        assert p.grad is not None and float(p.grad.abs().sum().item()) > 0.0, f"Zero grad on {pname}"
+
+
+def test_hnet_two_stage_hierarchical_strict_causality_and_grads() -> None:
+    torch.manual_seed(777)
+    cfg = HNetConfig(
+        name="tiny-hnet-2stage",
+        vocab_size=BYTE_VOCAB_SIZE,
+        max_seq_len=128,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        d_ff=64,
+        n_stages=2,
+        n_enc=1,
+        n_mid_enc=1,
+        n_core=2,
+        n_loops=2,
+        n_mid_dec=1,
+        n_dec=1,
+        window_size=32,
+        conv_kernel=4,
+        chunk_bucket=8,
+        target_ratio=2.5,
+        stage1_target_ratio=2.5,
+        ratio_loss_weight=0.03,
+    )
+    model = CoreGradByteLM(cfg)
+    x = torch.randint(32, 122, (2, 64))
+    y = torch.randint(32, 122, (2, 64))
+
+    # Strict bit-for-bit causality across BOTH hierarchical routers
+    model.eval()
+    x_mod = x.clone()
+    x_mod[:, 32:] = (x_mod[:, 32:] + 19) % 256
+    with torch.no_grad():
+        la, _ = model(x)
+        lb, _ = model(x_mod)
+    max_diff = float((la[:, :32] - lb[:, :32]).abs().max().item())
+    assert max_diff < 1e-5, f"2-stage causality leak detected: max diff={max_diff}"
+
+    # Verify both routers are assigned to AdamW (NOT Muon)
+    opt = build_optimizer(model, optimizer_type="muon", lr=8e-4, muon_lr=0.015, weight_decay=0.05)
+    muon_ids = {id(p) for pg in opt.optimizers[0].param_groups for p in pg["params"]}
+    for pname, p in model.named_parameters():
+        if "router" in pname:
+            assert id(p) not in muon_ids, f"Router param {pname} should use AdamW, not Muon"
+
+    # Full backward pass flows gradients into both routers and mid blocks
+    model.train()
+    _, loss, aux = model(x, y, return_aux=True)  # type: ignore[misc]
+    assert loss is not None and torch.isfinite(loss)
+    assert aux["stage0_ratio"] >= 1.0 and aux["stage1_ratio"] >= 1.0
+    loss.backward()
+    for pname in (
+        "enc_blocks.0.local_conv.weight",
+        "router.q_proj.weight",
+        "mid_enc_blocks.0.attn.q_proj.weight",
+        "router_1.q_proj.weight",
+        "core_blocks.0.attn.q_proj.weight",
+        "res_proj_1.weight",
+        "mid_dec_blocks.0.attn.q_proj.weight",
+        "dec_blocks.0.local_conv.weight",
+    ):
+        p = dict(model.named_parameters())[pname]
+        assert p.grad is not None and float(p.grad.abs().sum().item()) > 0.0, f"Zero grad on {pname}"
+
+    # Chunk inspection round-trips exact input string
+    tok = ByteTokenizer()
+    chunks = model.inspect_chunks("Gallia est omnis divisa.", tok, device=torch.device("cpu"))
+    assert "".join(chunks) == "Gallia est omnis divisa."

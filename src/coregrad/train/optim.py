@@ -130,7 +130,7 @@ def build_optimizer(
         seen.add(id(p))
 
         is_embed_or_head = (
-            "tok_emb" in name or "lm_head" in name or "loop_emb" in name or "router." in name
+            "tok_emb" in name or "lm_head" in name or "loop_emb" in name or "router" in name
         )
         if optimizer_type == "muon" and p.ndim == 2 and not is_embed_or_head:
             muon_params.append(p)

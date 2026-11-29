@@ -133,15 +133,21 @@ def main() -> int:
     raw_enc = list(model.enc_blocks)
     raw_core = list(model.core_blocks)
     raw_dec = list(model.dec_blocks)
+    raw_mid_enc = list(model.mid_enc_blocks) if model.mid_enc_blocks is not None else []
+    raw_mid_dec = list(model.mid_dec_blocks) if model.mid_dec_blocks is not None else []
     comp_enc: list[torch.nn.Module] | None = None
     comp_core: list[torch.nn.Module] | None = None
     comp_dec: list[torch.nn.Module] | None = None
+    comp_mid_enc: list[torch.nn.Module] | None = None
+    comp_mid_dec: list[torch.nn.Module] | None = None
     if args.compile_blocks and dev.type == "cuda":
         # Compile only for the fixed training global state (grad=True, bf16=True); swap back to
         # raw eager blocks during eval/generation so variable eval lengths never exhaust recompile_limit.
         comp_enc = [torch.compile(b) for b in raw_enc]
         comp_core = [torch.compile(b, dynamic=True) for b in raw_core]
         comp_dec = [torch.compile(b) for b in raw_dec]
+        comp_mid_enc = [torch.compile(b, dynamic=True) for b in raw_mid_enc]
+        comp_mid_dec = [torch.compile(b, dynamic=True) for b in raw_mid_dec]
 
     def _set_compiled(enabled: bool) -> None:
         if comp_enc is None or comp_core is None or comp_dec is None:
@@ -153,6 +159,12 @@ def main() -> int:
             model.core_blocks[i] = b  # type: ignore[assignment]
         for i, b in enumerate(src_d):
             model.dec_blocks[i] = b  # type: ignore[assignment]
+        if model.mid_enc_blocks is not None and comp_mid_enc is not None:
+            for i, b in enumerate(comp_mid_enc if enabled else raw_mid_enc):
+                model.mid_enc_blocks[i] = b  # type: ignore[assignment]
+        if model.mid_dec_blocks is not None and comp_mid_dec is not None:
+            for i, b in enumerate(comp_mid_dec if enabled else raw_mid_dec):
+                model.mid_dec_blocks[i] = b  # type: ignore[assignment]
     optimizer = build_optimizer(
         model,
         optimizer_type=args.optimizer,

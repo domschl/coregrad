@@ -64,10 +64,19 @@ class HNetConfig:
     n_core: int = 4
     n_loops: int = 3
     n_dec: int = 2
+    # Optional 2-stage hierarchical H-Net (Hwang et al. 2025): byte -> mid sub-chunks -> core chunks
+    n_stages: int = 1
+    n_mid_enc: int = 0
+    n_mid_dec: int = 0
+    stage1_target_ratio: float = 2.5
     window_size: int = 256
     conv_kernel: int = 0  # Optional causal depthwise Conv1d(k) inside local byte enc/dec blocks (0 = off)
     chunk_bucket: int = 1  # Pad chunk length M to multiple of chunk_bucket for torch.compile stability
     target_ratio: float = 4.5
+    # Optional entropy-adaptive ratio target (>0 enables per-sequence target_N = clamp(target_bits/bpb, min, max))
+    target_bits_per_chunk: float = 0.0
+    min_target_ratio: float = 2.5
+    max_target_ratio: float = 10.0
     ratio_loss_weight: float = 0.03
     rope_theta: float = 10000.0
     norm_eps: float = 1e-6
@@ -78,9 +87,15 @@ class HNetConfig:
 
     def __post_init__(self) -> None:
         self.target_ratio = float(self.target_ratio)
+        self.stage1_target_ratio = float(self.stage1_target_ratio)
+        self.target_bits_per_chunk = float(self.target_bits_per_chunk)
+        self.min_target_ratio = float(self.min_target_ratio)
+        self.max_target_ratio = float(self.max_target_ratio)
         self.ratio_loss_weight = float(self.ratio_loss_weight)
         self.rope_theta = float(self.rope_theta)
         self.norm_eps = float(self.norm_eps)
+        if self.n_stages not in (1, 2):
+            raise ValueError(f"n_stages must be 1 or 2, got {self.n_stages}")
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})")
         if self.n_heads % self.n_kv_heads != 0:
@@ -120,7 +135,7 @@ class HNetConfig:
 
     @property
     def effective_layers(self) -> int:
-        return self.n_enc + self.n_core * self.n_loops + self.n_dec
+        return self.n_enc + self.n_mid_enc + self.n_core * self.n_loops + self.n_mid_dec + self.n_dec
 
     def to_block_cfg(self) -> ModelConfig:
         return ModelConfig(
@@ -265,9 +280,44 @@ class HNetRouter(nn.Module):
         nn.init.eye_(self.q_proj.weight)
         nn.init.eye_(self.k_proj.weight)
 
-    def forward(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    @staticmethod
+    def compute_ratio_loss(
+        p: torch.Tensor,
+        b: torch.Tensor,
+        target_ratio: float | torch.Tensor,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Compute H-Net ratio load-balancing loss (supports scalar or per-sequence target_ratio (B,))."""
+        seq_len = p.size(1)
+        if seq_len <= 1:
+            return torch.zeros((), device=p.device, dtype=torch.float32)
+
+        b_rest = b[:, 1:].float()
+        p_rest = p[:, 1:]
+        if valid_mask is not None:
+            vm = valid_mask[:, 1:].float()
+            denom = vm.sum(dim=1).clamp(min=1.0)
+            f_seq = (b_rest * vm).sum(dim=1).detach() / denom
+            g_seq = (p_rest * vm).sum(dim=1) / denom
+            active = (vm.sum(dim=1) > 0).float()
+        else:
+            f_seq = b_rest.mean(dim=1).detach()
+            g_seq = p_rest.mean(dim=1)
+            active = torch.ones_like(f_seq)
+
+        n = target_ratio if isinstance(target_ratio, torch.Tensor) else torch.full_like(f_seq, float(target_ratio))
+        n = n.to(dtype=torch.float32, device=p.device).clamp(min=1.05)
+        loss_seq = (n / (n - 1.0)) * ((n - 1.0) * f_seq * g_seq + (1.0 - f_seq) * (1.0 - g_seq))
+        return (loss_seq * active).sum() / active.sum().clamp(min=1.0)
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        valid_mask: torch.Tensor | None = None,
+        target_ratio: float | torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return (boundary_probs (B, L), boundary_mask (B, L) bool, ratio_loss scalar)."""
-        bsz, seq_len, _ = h.shape
+        bsz, _seq_len, _ = h.shape
         hn = self.norm(h).float()
         q = F.normalize(self.q_proj(hn), dim=-1, eps=self.eps)
         k = F.normalize(self.k_proj(hn), dim=-1, eps=self.eps)
@@ -279,14 +329,11 @@ class HNetRouter(nn.Module):
         p = torch.cat([p0, p_rest], dim=1)  # (B, L)
 
         b = p >= 0.5
-        # H-Net ratio load-balancing loss (exact gradient: dL/dG propto N*F - 1)
-        n = self.target_ratio
-        if seq_len > 1:
-            f_actual = b[:, 1:].float().mean().detach()
-            g_prob = p[:, 1:].mean()
-            ratio_loss = (n / (n - 1.0)) * ((n - 1.0) * f_actual * g_prob + (1.0 - f_actual) * (1.0 - g_prob))
-        else:
-            ratio_loss = torch.zeros((), device=h.device, dtype=torch.float32)
+        if valid_mask is not None:
+            b = b & valid_mask
+            b[:, 0] = True
+        n_eff = self.target_ratio if target_ratio is None else target_ratio
+        ratio_loss = self.compute_ratio_loss(p, b, n_eff, valid_mask=valid_mask)
         return p, b, ratio_loss
 
 
@@ -327,6 +374,18 @@ class CoreGradByteLM(nn.Module):
         self.tok_emb = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.enc_blocks = nn.ModuleList([LocalByteBlock(cfg) for _ in range(cfg.n_enc)])
         self.router = HNetRouter(cfg.d_model, target_ratio=cfg.target_ratio, eps=cfg.norm_eps)
+
+        # Optional Stage-1 hierarchical chunking (byte -> mid sub-chunks -> global core chunks)
+        self.mid_enc_blocks: nn.ModuleList | None = None
+        self.mid_dec_blocks: nn.ModuleList | None = None
+        self.router_1: HNetRouter | None = None
+        self.res_proj_1: nn.Linear | None = None
+        if cfg.n_stages == 2:
+            mid_cfg = cfg.to_block_cfg()
+            self.mid_enc_blocks = nn.ModuleList([TransformerBlock(mid_cfg) for _ in range(cfg.n_mid_enc)])
+            self.router_1 = HNetRouter(cfg.d_model, target_ratio=cfg.stage1_target_ratio, eps=cfg.norm_eps)
+            self.res_proj_1 = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
+            self.mid_dec_blocks = nn.ModuleList([TransformerBlock(mid_cfg) for _ in range(cfg.n_mid_dec)])
 
         # Optional asymmetric projection between local byte space (d_model) and global core (d_core)
         if self.is_asymmetric:
@@ -383,8 +442,15 @@ class CoreGradByteLM(nn.Module):
             nn.init.normal_(self.loop_in_proj.weight, mean=0.0, std=0.02 / math.sqrt(2.0 * self.cfg.n_loops))
         # Initialize residual skip slightly damped so global chunk latent carries primary signal
         nn.init.normal_(self.res_proj.weight, mean=0.0, std=0.02)
+        if self.res_proj_1 is not None:
+            nn.init.normal_(self.res_proj_1.weight, mean=0.0, std=0.02)
         residual_std = 0.02 / math.sqrt(2.0 * self.cfg.effective_layers)
-        for block in [*self.enc_blocks, *self.core_blocks, *self.dec_blocks]:
+        all_blocks: list[Any] = [*self.enc_blocks, *self.core_blocks, *self.dec_blocks]
+        if self.mid_enc_blocks is not None:
+            all_blocks.extend(self.mid_enc_blocks)
+        if self.mid_dec_blocks is not None:
+            all_blocks.extend(self.mid_dec_blocks)
+        for block in all_blocks:
             nn.init.normal_(block.attn.o_proj.weight, mean=0.0, std=residual_std)
             nn.init.normal_(block.mlp.w_down.weight, mean=0.0, std=residual_std)
             if hasattr(block, "local_conv"):
@@ -469,6 +535,46 @@ class CoreGradByteLM(nn.Module):
                 prev_state = s.detach()
         return s, loop_cos_val, gate_mean_val
 
+    def _downsample(
+        self,
+        h: torch.Tensor,
+        p: torch.Tensor,
+        b_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Pack selected boundary vectors contiguously onto left side of (B, M, D)."""
+        bsz, seq_len, d_dim = h.shape
+        slot = b_mask.long().cumsum(dim=1) - 1  # (B, L) in [0, count_i - 1]
+        counts = b_mask.long().sum(dim=1)  # (B,)
+        max_chunks = max(1, int(counts.max().item()))
+        if self.cfg.chunk_bucket > 1 and max_chunks < seq_len:
+            bkt = self.cfg.chunk_bucket
+            max_chunks = min(seq_len, ((max_chunks + bkt - 1) // bkt) * bkt)
+
+        z_in = h.new_zeros((bsz, max_chunks, d_dim))
+        p_sel = p.new_ones((bsz, max_chunks))
+        batch_idx, pos_idx = b_mask.nonzero(as_tuple=True)
+        slot_idx = slot[batch_idx, pos_idx]
+        z_in[batch_idx, slot_idx] = h[batch_idx, pos_idx]
+        p_sel[batch_idx, slot_idx] = p[batch_idx, pos_idx]
+        return z_in, p_sel, slot, counts
+
+    @staticmethod
+    def _upsample(
+        z_out: torch.Tensor,
+        p_sel: torch.Tensor,
+        slot: torch.Tensor,
+        p: torch.Tensor,
+        b_mask: torch.Tensor,
+        h_skip: torch.Tensor,
+    ) -> torch.Tensor:
+        """Parallel O(log M) chunk EMA smoothing + STE confidence-gated upsampling + skip."""
+        z_smooth = parallel_ema_scan(z_out, p_sel)  # (B, M, D)
+        gather_idx = slot.unsqueeze(-1).expand(-1, -1, z_out.size(-1))
+        z_up = torch.gather(z_smooth, dim=1, index=gather_idx)  # (B, L, D)
+        conf = torch.where(b_mask, p, 1.0 - p)
+        ste_gate = (1.0 + (conf - conf.detach())).to(z_up.dtype).unsqueeze(-1)
+        return ste_gate * z_up + h_skip
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -489,38 +595,54 @@ class CoreGradByteLM(nn.Module):
         for block in self.enc_blocks:
             h_enc = block(h_enc, cos, sin, block_mask=block_mask, attn_mask=attn_mask)
 
-        # 2. End-to-end differentiable cosine boundary router
-        p, b_mask, ratio_loss = self.router(h_enc)  # p: (B, L) fp32, b_mask: (B, L) bool
+        # 2. Stage-0 cosine boundary router + downsampling
+        p0, b0, ratio_loss_0 = self.router(h_enc)
+        z0_in, p0_sel, slot0, counts0 = self._downsample(h_enc, p0, b0)
 
-        # 3. Downsample selected boundary vectors contiguously onto left side of (B, M, D)
-        slot = b_mask.long().cumsum(dim=1) - 1  # (B, L) in [0, count_i - 1]
-        counts = b_mask.long().sum(dim=1)  # (B,)
-        max_chunks = max(1, int(counts.max().item()))
-        if self.cfg.chunk_bucket > 1 and max_chunks < seq_len:
-            bkt = self.cfg.chunk_bucket
-            max_chunks = min(seq_len, ((max_chunks + bkt - 1) // bkt) * bkt)
+        # 3-4. Either 1-stage global core or 2-stage hierarchical chunking -> global core -> mid decoder
+        ratio_loss = ratio_loss_0
+        counts_top = counts0
+        b_top_byte = b0
+        stage0_ratio_val = float(seq_len) / max(float(counts0.float().mean().item()), 1.0)
+        stage1_ratio_val = 1.0
 
-        z_in = h_enc.new_zeros((bsz, max_chunks, self.cfg.d_model))
-        p_sel = p.new_ones((bsz, max_chunks))
-        batch_idx, pos_idx = b_mask.nonzero(as_tuple=True)
-        slot_idx = slot[batch_idx, pos_idx]
-        z_in[batch_idx, slot_idx] = h_enc[batch_idx, pos_idx]
-        p_sel[batch_idx, slot_idx] = p[batch_idx, pos_idx]
+        if self.cfg.n_stages == 2:
+            assert self.mid_enc_blocks is not None
+            assert self.mid_dec_blocks is not None
+            assert self.router_1 is not None
+            assert self.res_proj_1 is not None
 
-        # 4. Global Outer-GRU core at chunk resolution (strictly causal: right padding never attended)
-        z_core_in = self.core_in_proj(z_in) if self.is_asymmetric else z_in
-        z_core_out, loop_cos_val, gate_mean_val = self._run_global_core(z_core_in)
-        z_out = self.core_out_proj(z_core_out) if self.is_asymmetric else z_core_out
+            m0_len = z0_in.size(1)
+            mid_cos = self.rope_cos[:, :, :m0_len, :]
+            mid_sin = self.rope_sin[:, :, :m0_len, :]
+            h_mid_enc = z0_in
+            for block in self.mid_enc_blocks:
+                h_mid_enc = block(h_mid_enc, mid_cos, mid_sin)
 
-        # 5. Parallel O(log M) chunk EMA smoothing + STE confidence-gated upsampling + residual skip
-        z_smooth = parallel_ema_scan(z_out, p_sel)  # (B, M, D)
-        gather_idx = slot.unsqueeze(-1).expand(-1, -1, self.cfg.d_model)
-        z_up = torch.gather(z_smooth, dim=1, index=gather_idx)  # (B, L, D)
+            valid_m0 = torch.arange(m0_len, device=h_enc.device).unsqueeze(0) < counts0.unsqueeze(1)
+            p1, b1, ratio_loss_1 = self.router_1(h_mid_enc, valid_mask=valid_m0)
+            z1_in, p1_sel, slot1, counts1 = self._downsample(h_mid_enc, p1, b1)
 
-        # Confidence for chosen action: p_t if boundary else (1 - p_t); STE gate has forward value 1.0
-        conf = torch.where(b_mask, p, 1.0 - p)
-        ste_gate = (1.0 + (conf - conf.detach())).to(z_up.dtype).unsqueeze(-1)
-        h_dec = ste_gate * z_up + self.res_proj(h_enc)
+            z_core_in = self.core_in_proj(z1_in) if self.is_asymmetric else z1_in
+            z_core_out, loop_cos_val, gate_mean_val = self._run_global_core(z_core_in)
+            z1_out = self.core_out_proj(z_core_out) if self.is_asymmetric else z_core_out
+
+            h_mid_dec = self._upsample(z1_out, p1_sel, slot1, p1, b1, self.res_proj_1(h_mid_enc))
+            for block in self.mid_dec_blocks:
+                h_mid_dec = block(h_mid_dec, mid_cos, mid_sin)
+            z0_out = h_mid_dec
+
+            ratio_loss = ratio_loss_0 + ratio_loss_1
+            counts_top = counts1
+            b_top_byte = b0 & torch.gather(b1, dim=1, index=slot0)
+            stage1_ratio_val = float(counts0.float().mean().item()) / max(float(counts1.float().mean().item()), 1.0)
+        else:
+            z_core_in = self.core_in_proj(z0_in) if self.is_asymmetric else z0_in
+            z_core_out, loop_cos_val, gate_mean_val = self._run_global_core(z_core_in)
+            z0_out = self.core_out_proj(z_core_out) if self.is_asymmetric else z_core_out
+
+        # 5. Stage-0 EMA smoothing + STE upsampling + residual skip
+        h_dec = self._upsample(z0_out, p0_sel, slot0, p0, b0, self.res_proj(h_enc))
 
         # 6. Local byte decoder -> 288-way logits
         for block in self.dec_blocks:
@@ -530,7 +652,23 @@ class CoreGradByteLM(nn.Module):
         ce_loss: torch.Tensor | None = None
         total_loss: torch.Tensor | None = None
         if targets is not None:
-            ce_loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=-100)
+            if self.training and self.cfg.target_bits_per_chunk > 0.0 and self.cfg.n_stages == 1:
+                tok_ce = F.cross_entropy(
+                    logits.reshape(-1, logits.size(-1)),
+                    targets.reshape(-1),
+                    ignore_index=-100,
+                    reduction="none",
+                ).view(bsz, seq_len)
+                valid_t = targets != -100
+                ce_loss = tok_ce.sum() / valid_t.sum().clamp(min=1)
+                seq_bpb = (tok_ce.detach().sum(dim=1) / valid_t.sum(dim=1).clamp(min=1)) / math.log(2.0)
+                adaptive_n = (self.cfg.target_bits_per_chunk / seq_bpb.clamp(min=0.25)).clamp(
+                    min=self.cfg.min_target_ratio,
+                    max=self.cfg.max_target_ratio,
+                )
+                ratio_loss = self.router.compute_ratio_loss(p0, b0, adaptive_n)
+            else:
+                ce_loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=-100)
             total_loss = (
                 ce_loss + self.cfg.ratio_loss_weight * ratio_loss.to(ce_loss.dtype)
                 if self.training
@@ -538,16 +676,18 @@ class CoreGradByteLM(nn.Module):
             )
 
         if return_aux:
-            actual_ratio = float(seq_len) / max(float(counts.float().mean().item()), 1.0)
+            actual_ratio = float(seq_len) / max(float(counts_top.float().mean().item()), 1.0)
             aux = {
                 "ce_loss": float(ce_loss.detach().item()) if ce_loss is not None else 0.0,
                 "ratio_loss": float(ratio_loss.detach().item()),
                 "compression_ratio": round(actual_ratio, 3),
-                "mean_chunks": round(float(counts.float().mean().item()), 1),
+                "stage0_ratio": round(stage0_ratio_val, 3),
+                "stage1_ratio": round(stage1_ratio_val, 3),
+                "mean_chunks": round(float(counts_top.float().mean().item()), 1),
                 "loop_cos": round(loop_cos_val, 4),
                 "loop_gate_mean": round(gate_mean_val, 4),
-                "boundary_mask": b_mask.detach(),
-                "boundary_probs": p.detach(),
+                "boundary_mask": b_top_byte.detach(),
+                "boundary_probs": p0.detach(),
             }
             return logits, total_loss, aux
         return logits, total_loss
