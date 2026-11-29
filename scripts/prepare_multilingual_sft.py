@@ -20,7 +20,6 @@ from coregrad.tools import (
     DEFAULT_SYSTEM_PROMPT,
     Turn,
     format_tool_call,
-    format_tool_result,
 )
 from coregrad.tools.dsl import eval_dsl
 
@@ -148,8 +147,8 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             expr = f"{a} * {b} + {c}"
             val = eval_dsl(expr)
             turns.append(Turn("user", tpl["arith"].format(a=a, b=b, c=c)))
-            turns.append(Turn("call", format_tool_call("calc", {"expr": expr})))
-            turns.append(Turn("result", format_tool_result({"result": val})))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr)))
+            turns.append(Turn("result", str(val)))
             turns.append(Turn("assistant", tpl["ans"].format(val=val)))
         elif kind == 1:
             # coregrad-DSL pipeline: 1..n |> sum
@@ -157,8 +156,8 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             expr = f"1..{n} |> sum"
             val = eval_dsl(expr)
             turns.append(Turn("user", tpl["range"].format(n=n)))
-            turns.append(Turn("call", format_tool_call("calc", {"expr": expr})))
-            turns.append(Turn("result", format_tool_result({"result": val})))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr)))
+            turns.append(Turn("result", str(val)))
             turns.append(Turn("assistant", tpl["ans"].format(val=val)))
         elif kind == 2:
             # coregrad-DSL SymPy solve(...)
@@ -169,11 +168,11 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             expr = f"solve({a} * x + {b} - {rhs}, x)"
             val = eval_dsl(expr)
             turns.append(Turn("user", tpl["solve"].format(a=a, b=b, rhs=rhs)))
-            turns.append(Turn("call", format_tool_call("calc", {"expr": expr})))
-            turns.append(Turn("result", format_tool_result({"result": val})))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr)))
+            turns.append(Turn("result", str(val)))
             turns.append(Turn("assistant", tpl["ans"].format(val=val)))
         elif kind == 3:
-            # Grounded multilingual search + citation
+            # Grounded multilingual search + citation (matches canonical Phase 3/5 hit schema)
             ent = _rand_entity(rng)
             dist = _rand_entity(rng)
             val = str(rng.randint(101, 9999))
@@ -181,15 +180,17 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             yr = rng.randint(1810, 2045)
             doc_id = f"{lang}_doc_{i:05d}"
             dist_id = f"{lang}_doc_{i + 50000:05d}"
+            txt_gold = tpl["search_doc"].format(entity=ent, attr=tpl["attr"], val=val, year=yr)
+            txt_dist = tpl["search_doc"].format(entity=dist, attr=tpl["attr"], val=dval, year=yr - 3)
             hits = [
-                {"doc_id": doc_id, "title": ent, "snippet": tpl["search_doc"].format(entity=ent, attr=tpl["attr"], val=val, year=yr)},
-                {"doc_id": dist_id, "title": dist, "snippet": tpl["search_doc"].format(entity=dist, attr=tpl["attr"], val=dval, year=yr - 3)},
+                {"doc_id": doc_id, "title": ent, "span": [0, len(txt_gold)], "text": txt_gold},
+                {"doc_id": dist_id, "title": dist, "span": [0, len(txt_dist)], "text": txt_dist},
             ]
             rng.shuffle(hits)
             cite = f"{CITE_START}{doc_id}{CITE_END}"
             turns.append(Turn("user", tpl["search_q"].format(entity=ent, attr=tpl["attr"])))
-            turns.append(Turn("call", format_tool_call("search", {"query": f"{ent} {tpl['attr']}", "k": 2})))
-            turns.append(Turn("result", format_tool_result({"hits": hits})))
+            turns.append(Turn("call", format_tool_call("search", query=f"{ent} {tpl['attr']}", k=2)))
+            turns.append(Turn("result", json.dumps(hits, ensure_ascii=False)))
             turns.append(Turn("assistant", tpl["search_ans"].format(entity=ent, attr=tpl["attr"], val=val, cite=cite)))
         else:
             # Clean multilingual abstention
@@ -197,12 +198,13 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             other = _rand_entity(rng)
             yr = rng.randint(1850, 2045)
             dist_id = f"{lang}_doc_{i + 80000:05d}"
+            txt_dist = tpl["search_doc"].format(entity=other, attr=tpl["attr"], val=str(rng.randint(10, 999)), year=yr - 12)
             hits = [
-                {"doc_id": dist_id, "title": other, "snippet": tpl["search_doc"].format(entity=other, attr=tpl["attr"], val=str(rng.randint(10, 999)), year=yr - 12)},
+                {"doc_id": dist_id, "title": other, "span": [0, len(txt_dist)], "text": txt_dist},
             ]
             turns.append(Turn("user", tpl["abstain_q"].format(entity=ent, year=yr)))
-            turns.append(Turn("call", format_tool_call("search", {"query": f"{ent} {yr}", "k": 2})))
-            turns.append(Turn("result", format_tool_result({"hits": hits})))
+            turns.append(Turn("call", format_tool_call("search", query=f"{ent} {yr}", k=2)))
+            turns.append(Turn("result", json.dumps(hits, ensure_ascii=False)))
             turns.append(Turn("assistant", tpl["abstain_ans"]))
 
         records.append({"source": f"ml-{lang}-tool", "turns": [{"role": t.role, "content": t.content} for t in turns]})
