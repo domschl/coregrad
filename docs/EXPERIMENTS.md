@@ -438,6 +438,31 @@ Trained our empirically right-sized **`coregrad-75m-hnet-v2-conv`** ([`model_75m
 1. **UTF-8 Expansion Explains Cross-Script BPB Spread:** Raw BPB reflects bytes-per-character (`2.76–2.90` for `sa`/`bo` → `1.63–2.10 bits/char`, matching Latin's `1.63 bits/char`; `2.70` for `zh` → `5.79 bits/Hanzi` ≈ `~7 bits/word`, matching English's `~7.2 bits/word`). On normalized compression (`BPB / H0`), `zh` (`0.356`) actually slightly outperforms `la` (`0.362`).
 2. **H-Net Self-Adapted `R` Across Scripts & Discovered Causal End-of-Character Placement:** Purely from gradients, the router stretched low-entropy Tibetan (`5.23 B/chunk`) and Sanskrit (`4.16`) while shrinking high-entropy Chinese to `2.82 B/chunk` (~1 Hanzi/chunk) — and placed `75–91%` of multi-byte boundaries on final UTF-8 continuation bytes so the completed character vector `h[b_last]` enters the global `4×3` Outer-GRU core! Still, `Bits/Chunk` spans `2.17–5.98` (`2.75×` spread), leaving clear headroom for **entropy-adaptive (constant-bits/chunk)** or **2-stage hierarchical H-Net** A/B tests.
 
+### 5.5 Multi-Script H-Net Routing A/B (`500 MB` × 3 Arms on All 12 Domains)
+
+To test whether purely self-learned routing upgrades outperform 1-stage fixed-byte `target_ratio = 4.5` across our 6-script / 9-language + reasoning corpus (`data/multilingual_stage1/`), we ran a controlled **3-arm `500 MB` (`953` steps, `seed=1337`) A/B** at `~26M` scale (`mb=4, ga=32, L=4096`, `4%` warmup, `20%` cosine decay, `--compile-blocks`):
+- **Arm 1 (`ms_ab_baseline_1stage`, `25.60M`):** 1-stage fixed `target_ratio = 4.5` bytes/chunk.
+- **Arm 2 (`ms_ab_entropy_1stage`, `25.60M`, 0 extra params):** 1-stage **Entropy-Adaptive Constant-Bits/Chunk** (`target_N(seq) = clamp(4.8 / seq_bpb, 2.5, 10.0)` computed per sequence from detached next-byte CE).
+- **Arm 3 (`ms_ab_2stage_hier`, `26.38M`, iso-8-block):** **2-Stage Hierarchical H-Net** (`1` byte enc → `R0=2.5` → `1` mid enc → `R1=2.5` → `4×3` Outer-GRU core → `1` mid dec → `1` byte dec, zero parsing rules).
+
+| Metric (`500 MB` on 12 Domains) | **Arm 1: Baseline 1-Stage** (`25.60M`) | **Arm 2: Entropy-Adaptive** (`25.60M`) | **Arm 3: 2-Stage Hier.** (`26.38M`) |
+| --- | :---: | :---: | :---: |
+| **Wall-Clock / Peak VRAM** | `45.6 min` / `6.62 GB` | `54.7 min` (`+20%`) / `6.71 GB` | **`41.3 min` (`−9%`) / `6.14 GB`** |
+| **Mean BPB (`L=4k / L=8k` 0-shot)** | `1.4174` / `1.4140` | **`1.4125` / `1.4124`** | `1.4302` / `1.4254` |
+| **`en` / `cosmo` (`4k`)** | `1.5774` / `1.2096` | **`1.5459` / `1.1672`** | `1.5775` / `1.2196` |
+| **`fr` / `de` / `la` (`4k`)** | `1.527 / 1.774 / 1.836` | **`1.507 / 1.761 / 1.817`** | `1.541 / 1.798 / 1.856` |
+| **`zh` (Chinese, `4k`)** | `2.5367` | **`2.5214`** (`−0.0153`) | `2.6283` (`+0.0916`) |
+| **`ar` / `grc` / `bo` / `sa` (`4k`)** | **`1.379 / 1.149 / 0.672 / 0.896`** | `1.396 / 1.151 / 0.679 / 0.931` | `1.394 / 1.188 / 0.681 / 0.966` |
+| **`code` / `finemath` (`8k`)** | `1.0274` / `1.4048` | `1.0657` / `1.3974` | **`0.9110` / `1.3681`** (`−0.116` code!) |
+| **Grammar / 4-Way / `rep4(T.7)`** | **`65.6%`** / **`29.2%`** / **`0%`** | `62.5%` / `25.0%` / `21%` | `46.9%` / **`29.2%`** / `3%` |
+| **`R` Range (`bo` vs `zh`)** | `4.39` vs `3.10` | **`5.96` vs `2.39`** | `5.99` vs `5.49` |
+| **`Bits/Chunk` Spread (12 domains)** | `2.95–7.86` (`2.66×`) | **`3.64–6.02` (`1.65×`!)** | `4.08–14.43` (`3.54×`) |
+
+**Verdict:**
+1. **Entropy-Adaptive (`Arm 2`) worked exactly as designed** — compressing `Bits/Chunk` spread from `2.66× → 1.65×` (`bo=5.96 B/chk`, `zh=2.39 B/chk`), winning overall BPB (`1.4125`) and every high-entropy language (`en −0.032`, `cosmo −0.042`, `fr/de/la/zh`), though `target_bits=4.8` lowered mean `R` from `4.1 → 3.1` (`+20%` wall-clock). At `L=8,192`, Baseline (`1.4140`) and Entropy-Adaptive (`1.4124`) are within `0.0016 BPB`.
+2. **2-Stage Hierarchical (`Arm 3`) was fastest (`41.3 min`, `6.14 GB`) and crushed `code` (`−0.116 BPB`) and `finemath` (`−0.037 BPB`)** with crisp word-level European chunks, but its fixed `R0×R1 ≈ 5.5` over-compressed Chinese (`14.4 Bits/Chunk`, `+0.092 BPB`) and hurt grammar (`46.9%`) with only 1 byte enc/dec layer.
+3. **Practical Decision:** Our `75M` 1-stage architecture (`coregrad_75m_byte_9lang_p4gb`) needs **no from-scratch restart** — it already sits on the Pareto frontier (`1.1272 BPB` at `8k`), and because Entropy-Adaptive adds zero parameters, we can optionally enable a speed-neutral `target_bits ≈ 5.8–6.0` when resuming `75M` if desired.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.
