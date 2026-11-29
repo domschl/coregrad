@@ -147,6 +147,28 @@ def list_runs(runs_dir: Path) -> list[str]:
     return [name for _, name in found]
 
 
+def infer_run_group(run_name: str, meta: dict[str, Any] | None = None) -> str:
+    """Return explicit meta['group'] or infer a clean experiment-group prefix from run_name."""
+    if meta and meta.get("group"):
+        return str(meta["group"])
+    parts = run_name.split("_")
+    if len(parts) >= 2 and parts[1] in ("ab", "sft", "gru"):
+        return f"{parts[0]}_{parts[1]}"
+    if len(parts) >= 2 and parts[0] in ("stage0", "stage1", "gate4", "diag300m", "diag100m"):
+        return parts[0]
+    return f"{parts[0]}_{parts[1]}" if len(parts) >= 3 else parts[0]
+
+
+def list_runs_with_groups(runs_dir: Path) -> tuple[list[str], dict[str, str]]:
+    runs = list_runs(runs_dir)
+    groups: dict[str, str] = {}
+    for name in runs:
+        meta_p = runs_dir / name / "meta.json"
+        meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
+        groups[name] = infer_run_group(name, meta)
+    return runs, groups
+
+
 def load_run_payload(runs_dir: Path, run_name: str) -> dict[str, Any]:
     run_dir = runs_dir / run_name
     if not run_dir.exists() or run_dir.parent.resolve() != runs_dir.resolve():
@@ -211,6 +233,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <header>
   <h1>coregrad Monitor</h1>
   <select id="runSelect"></select>
+  <label style="font-size:0.85rem;color:var(--muted);display:flex;align-items:center;gap:6px;">
+    Compare:
+    <select id="compareSelect"><option value="">None</option></select>
+  </label>
   <button id="refreshBtn">Refresh</button>
   <label style="font-size:0.85rem;color:var(--muted);">
     <input type="checkbox" id="logScale" checked /> Log Y (Loss/BPB)
@@ -267,8 +293,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 <script>
 const COLORS = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#f85149", "#39c5cf"];
+const OVERLAY_COLORS = ["#f0883e", "#a371f7", "#39c5cf", "#e3b341", "#f778ba", "#79c0ff"];
 let currentRun = null;
+let compareMode = "";
+let runGroups = {};
+let allRuns = [];
 let lastPayload = null;
+let lastOverlays = [];
 
 function esc(s) {
   return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -370,14 +401,26 @@ function renderSamples(payload) {
   `).join("");
 }
 
-function renderRun(payload) {
+function renderRun(payload, overlays=[]) {
   lastPayload = payload;
+  lastOverlays = overlays;
   const metrics = payload.metrics || [];
   const evals = payload.evals || [];
   const meta = payload.meta || {};
   const lastM = metrics[metrics.length - 1];
   const lastE = evals[evals.length - 1];
   const bestBpb = evals.length ? Math.min(...evals.map(e => e.mean_bpb)) : null;
+
+  let bpbDeltaStr = "";
+  let bpbCol = undefined;
+  if (bestBpb !== null && overlays.length === 1) {
+    const ovE = overlays[0].evals || [];
+    if (ovE.length) {
+      const ovBest = Math.min(...ovE.map(e => e.mean_bpb));
+      const d = bestBpb - ovBest;
+      bpbDeltaStr = ` <span style="font-size:0.78rem;color:${d <= 0 ? "#3fb950" : "#f85149"}">(${d >= 0 ? "+" : ""}${d.toFixed(4)})</span>`;
+    }
+  }
 
   const targetTok = meta.total_tokens || 0;
   let etaStr = "—";
@@ -413,7 +456,7 @@ function renderRun(payload) {
         : "—",
     ],
     ["Train Loss", lastM ? lastM.loss.toFixed(4) : "—"],
-    ["Best Val BPB", bestBpb !== null ? bestBpb.toFixed(4) : "—"],
+    ["Best Val BPB", bestBpb !== null ? bestBpb.toFixed(4) + bpbDeltaStr : "—", bpbCol],
     ["Throughput", lastM ? `${Math.round(lastM.tok_s).toLocaleString()} ${isByte ? "B/s" : "tok/s"}` : "—"],
     ["Peak VRAM", lastM ? `${lastM.vram_gb.toFixed(2)} GB` : "—"],
     ["Grammar / 4-Way", lastE && lastE.grammar_acc !== undefined
@@ -431,10 +474,20 @@ function renderRun(payload) {
   const xM = metrics.map(m => m.tokens / 1e6);
   const rawLoss = metrics.map(m => m.loss);
   const smLoss = ema(rawLoss, 0.12);
-  plotSVG("lossChart", "lossLegend", [
+  const lossSeries = [
     { label: "Raw Loss", color: "#58a6ff", opacity: 0.35, width: 1.4, pts: xM.map((x, i) => [x, rawLoss[i]]) },
     { label: "EMA Loss", color: "#58a6ff", width: 2.3, pts: xM.map((x, i) => [x, smLoss[i]]) },
-  ], { logY, xSuffix });
+  ];
+  overlays.forEach((ov, oi) => {
+    const om = ov.metrics || [];
+    const ox = om.map(m => m.tokens / 1e6);
+    const os = ema(om.map(m => m.loss), 0.12);
+    lossSeries.push({
+      label: `EMA (${ov.name})`, color: OVERLAY_COLORS[oi % OVERLAY_COLORS.length],
+      opacity: 0.55, width: 1.6, dash: "6,4", pts: ox.map((x, i) => [x, os[i]]),
+    });
+  });
+  plotSVG("lossChart", "lossLegend", lossSeries, { logY, xSuffix });
 
   const domains = new Set();
   for (const e of evals) Object.keys(e.domain_bpb || {}).forEach(d => domains.add(d));
@@ -442,6 +495,13 @@ function renderRun(payload) {
   const bpbSeries = [
     { label: "mean_bpb", color: "#ffffff", width: 2.5, pts: evals.map(e => [e.tokens/1e6, e.mean_bpb]) },
   ];
+  overlays.forEach((ov, oi) => {
+    const oe = ov.evals || [];
+    bpbSeries.push({
+      label: `mean (${ov.name})`, color: OVERLAY_COLORS[oi % OVERLAY_COLORS.length],
+      opacity: 0.65, width: 1.8, dash: "6,4", pts: oe.map(e => [e.tokens/1e6, e.mean_bpb]),
+    });
+  });
   [...domains].sort().forEach((d, idx) => {
     const isZeroShot = trainedSet !== null && !trainedSet.has(d);
     bpbSeries.push({
@@ -455,10 +515,19 @@ function renderRun(payload) {
   });
   plotSVG("bpbChart", "bpbLegend", bpbSeries, { logY, xSuffix });
 
-  plotSVG("probeChart", "probeLegend", [
+  const probeSeries = [
     { label: "Grammar %", color: "#3fb950", pts: evals.filter(e => e.grammar_acc !== undefined).map(e => [e.tokens/1e6, e.grammar_acc*100]) },
     { label: "4-Way %", color: "#bc8cff", pts: evals.filter(e => e.completion_acc !== undefined).map(e => [e.tokens/1e6, e.completion_acc*100]) },
-  ], { minY: 0, maxY: 100, xSuffix });
+  ];
+  overlays.forEach((ov, oi) => {
+    const oe = ov.evals || [];
+    probeSeries.push({
+      label: `Gram (${ov.name})`, color: OVERLAY_COLORS[oi % OVERLAY_COLORS.length],
+      opacity: 0.55, width: 1.5, dash: "6,4",
+      pts: oe.filter(e => e.grammar_acc !== undefined).map(e => [e.tokens/1e6, e.grammar_acc*100]),
+    });
+  });
+  plotSVG("probeChart", "probeLegend", probeSeries, { minY: 0, maxY: 100, xSuffix });
 
   plotSVG("lrChart", "lrLegend", [
     { label: "LR (×1e4)", color: "#d29922", pts: metrics.map(m => [m.tokens/1e6, m.lr * 1e4]) },
@@ -466,46 +535,106 @@ function renderRun(payload) {
     { label: "Max Layer Grad Norm", color: "#bc8cff", opacity: 0.85, width: 1.7, pts: metrics.filter(m => m.max_layer_gn !== undefined).map(m => [m.tokens/1e6, m.max_layer_gn]) },
   ], { xSuffix });
 
-  plotSVG("vitalsChart", "vitalsLegend", [
+  const vitalsSeries = [
     { label: "Max Weight RMS (×100)", color: "#39c5cf", pts: metrics.filter(m => m.max_w_rms !== undefined).map(m => [m.tokens/1e6, m.max_w_rms * 100]) },
     { label: "Act RMS", color: "#f85149", pts: evals.filter(e => e.act_rms !== undefined).map(e => [e.tokens/1e6, e.act_rms]) },
     { label: "Max Logit", color: "#d29922", pts: evals.filter(e => e.max_logit !== undefined).map(e => [e.tokens/1e6, e.max_logit]) },
-  ], { logY, xSuffix });
+  ];
+  overlays.forEach((ov, oi) => {
+    const om = ov.metrics || [];
+    vitalsSeries.push({
+      label: `wRMS (${ov.name})`, color: OVERLAY_COLORS[oi % OVERLAY_COLORS.length],
+      opacity: 0.5, width: 1.5, dash: "6,4",
+      pts: om.filter(m => m.max_w_rms !== undefined).map(m => [m.tokens/1e6, m.max_w_rms * 100]),
+    });
+  });
+  plotSVG("vitalsChart", "vitalsLegend", vitalsSeries, { logY, xSuffix });
 
-  plotSVG("repChart", "repLegend", [
+  const repSeries = [
     { label: "Greedy T=0 Rep4 %", color: "#f85149", pts: evals.filter(e => e.rep4_t0 !== undefined).map(e => [e.tokens/1e6, e.rep4_t0 * 100]) },
     { label: "Sampled T=0.7 Rep4 %", color: "#d29922", pts: evals.filter(e => e.rep4_t07 !== undefined).map(e => [e.tokens/1e6, e.rep4_t07 * 100]) },
     { label: "Loop Cos Sim %", color: "#bc8cff", pts: evals.filter(e => e.loop_cos !== undefined).map(e => [e.tokens/1e6, e.loop_cos * 100]) },
     { label: "GRU Gate Mean %", color: "#3fb950", pts: evals.filter(e => e.loop_gate_mean !== undefined).map(e => [e.tokens/1e6, e.loop_gate_mean * 100]) },
-  ], { minY: 0, maxY: 100, xSuffix });
+  ];
+  overlays.forEach((ov, oi) => {
+    const oe = ov.evals || [];
+    repSeries.push({
+      label: `Rep4 T=0 (${ov.name})`, color: OVERLAY_COLORS[oi % OVERLAY_COLORS.length],
+      opacity: 0.5, width: 1.5, dash: "6,4",
+      pts: oe.filter(e => e.rep4_t0 !== undefined).map(e => [e.tokens/1e6, e.rep4_t0 * 100]),
+    });
+  });
+  plotSVG("repChart", "repLegend", repSeries, { minY: 0, maxY: 100, xSuffix });
 
   renderSamples(payload);
+  const gName = runGroups[payload.name] ? ` [${runGroups[payload.name]}]` : "";
   document.getElementById("statusPill").textContent =
-    `Run: ${payload.name} | ${metrics.length} steps, ${evals.length} evals | Updated ${new Date().toLocaleTimeString()}`;
+    `Run: ${payload.name}${gName} | ${metrics.length} steps, ${evals.length} evals | Updated ${new Date().toLocaleTimeString()}`;
+}
+
+function populateCompareSelect() {
+  const cSel = document.getElementById("compareSelect");
+  const curGroup = runGroups[currentRun] || "";
+  const peers = allRuns.filter(n => n !== currentRun && runGroups[n] === curGroup);
+  const others = allRuns.filter(n => n !== currentRun && runGroups[n] !== curGroup);
+  let html = '<option value="">None (current only)</option>';
+  if (peers.length) {
+    html += `<option value="__group__">All in group "${esc(curGroup)}" (${peers.length} peers)</option>`;
+    html += `<optgroup label="Same group (${esc(curGroup)})">` +
+      peers.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("") +
+      "</optgroup>";
+  }
+  if (others.length) {
+    html += '<optgroup label="Other runs">' +
+      others.map(n => `<option value="${esc(n)}">${esc(n)} [${esc(runGroups[n] || "")}]</option>`).join("") +
+      "</optgroup>";
+  }
+  cSel.innerHTML = html;
+  const validVals = new Set(["", "__group__", ...allRuns.filter(n => n !== currentRun)]);
+  if (!validVals.has(compareMode) || (compareMode === "__group__" && !peers.length)) {
+    compareMode = "";
+  }
+  cSel.value = compareMode;
 }
 
 async function fetchRunsAndRender() {
   if (window.__EMBEDDED_PAYLOAD__) {
     document.getElementById("runSelect").innerHTML = `<option>${esc(window.__EMBEDDED_PAYLOAD__.name)}</option>`;
-    renderRun(window.__EMBEDDED_PAYLOAD__);
+    document.getElementById("compareSelect").style.display = "none";
+    renderRun(window.__EMBEDDED_PAYLOAD__, []);
     return;
   }
   const r = await fetch("/api/runs");
-  const { runs } = await r.json();
+  const { runs, groups } = await r.json();
+  allRuns = runs || [];
+  runGroups = groups || {};
   const sel = document.getElementById("runSelect");
-  if (!runs.length) {
+  if (!allRuns.length) {
     document.getElementById("statusPill").textContent = "No training runs found yet.";
     return;
   }
-  if (!currentRun || !runs.includes(currentRun)) currentRun = runs[0];
-  sel.innerHTML = runs.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+  if (!currentRun || !allRuns.includes(currentRun)) currentRun = allRuns[0];
+  sel.innerHTML = allRuns.map(name => `<option value="${esc(name)}">${esc(name)} [${esc(runGroups[name] || "")}]</option>`).join("");
   sel.value = currentRun;
+  populateCompareSelect();
+
   const data = await (await fetch(`/api/run?name=${encodeURIComponent(currentRun)}`)).json();
-  renderRun(data);
+  let overlayNames = [];
+  if (compareMode === "__group__") {
+    const curGroup = runGroups[currentRun] || "";
+    overlayNames = allRuns.filter(n => n !== currentRun && runGroups[n] === curGroup).slice(0, 5);
+  } else if (compareMode && compareMode !== currentRun) {
+    overlayNames = [compareMode];
+  }
+  const overlays = await Promise.all(
+    overlayNames.map(n => fetch(`/api/run?name=${encodeURIComponent(n)}`).then(res => res.json()))
+  );
+  renderRun(data, overlays);
 }
 
 document.getElementById("runSelect").addEventListener("change", e => { currentRun = e.target.value; fetchRunsAndRender(); });
-document.getElementById("logScale").addEventListener("change", () => { if (lastPayload) renderRun(lastPayload); });
+document.getElementById("compareSelect").addEventListener("change", e => { compareMode = e.target.value; fetchRunsAndRender(); });
+document.getElementById("logScale").addEventListener("change", () => { if (lastPayload) renderRun(lastPayload, lastOverlays); });
 document.getElementById("sampleStepSelect").addEventListener("change", () => { if (lastPayload) renderSamples(lastPayload); });
 document.getElementById("refreshBtn").addEventListener("click", fetchRunsAndRender);
 setInterval(() => { if (document.getElementById("autoRefresh").checked && !window.__EMBEDDED_PAYLOAD__) fetchRunsAndRender(); }, 5000);
@@ -543,7 +672,8 @@ def serve_monitor(runs_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> 
             if parsed.path in ("/", "/index.html"):
                 self._send(200, DASHBOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif parsed.path == "/api/runs":
-                payload = json.dumps({"runs": list_runs(runs_dir)}).encode("utf-8")
+                runs, groups = list_runs_with_groups(runs_dir)
+                payload = json.dumps({"runs": runs, "groups": groups}).encode("utf-8")
                 self._send(200, payload, "application/json")
             elif parsed.path == "/api/run":
                 qs = parse_qs(parsed.query)

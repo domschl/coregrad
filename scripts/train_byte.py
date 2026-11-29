@@ -111,6 +111,7 @@ def main() -> int:
     parser.add_argument("--decay-only", action="store_true", help="Run pure cosine decay (warmup=0, decay=100%%)")
     parser.add_argument("--interleave-sft-jsonl", type=Path, default=None, help="Packed SFT JSONL to interleave")
     parser.add_argument("--interleave-ratio", type=float, default=0.5, help="Fraction of microbatches from SFT JSONL")
+    parser.add_argument("--group", type=str, default=None, help="Optional experiment group name for dashboard overlays")
     args = parser.parse_args()
 
     os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
@@ -252,6 +253,7 @@ def main() -> int:
             "peak_lr": args.peak_lr,
             "mixture": mixture,
             "byte_mode": True,
+            **({"group": args.group} if args.group else {}),
         },
     )
 
