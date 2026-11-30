@@ -223,8 +223,10 @@ def main() -> int:
     out_dir = paths.data_dir / "phase5_byte" / "sft"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    train_lines = [ln for ln in src_tr.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    val_lines = [ln for ln in src_va.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    with src_tr.open("r", encoding="utf-8") as f_tr:
+        train_lines = [ln.rstrip("\r\n") for ln in f_tr if ln.strip()]
+    with src_va.open("r", encoding="utf-8") as f_va:
+        val_lines = [ln.rstrip("\r\n") for ln in f_va if ln.strip()]
     print(f"Loaded Phase 5 base: train={len(train_lines):,}, val={len(val_lines):,}", flush=True)
 
     ml_train: list[str] = []
