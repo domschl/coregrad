@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 
 from coregrad.app.demo import MULTILINGUAL_DEMO_QUESTIONS, build_multilingual_demo_library
+from coregrad.app.tui import ResearchTUI
 from coregrad.config import load_local_paths
 from coregrad.model import CoreGradByteLM, CoreGradLM, load_checkpoint_model_and_tokenizer
 from coregrad.model.memory_bridge import (
@@ -242,21 +243,17 @@ def build_markdown_index(
     return stats
 
 
-def _print_sources(index: HybridMarkdownIndex | None, doc_ids: list[str] | set[str]) -> None:
+def _collect_sources(index: HybridMarkdownIndex | None, doc_ids: list[str] | set[str]) -> list[dict[str, object]]:
     if index is None:
-        print("[sources] No document index mounted.")
-        return
-    ids = sorted(set(doc_ids))
-    if not ids:
-        print("[sources] No documents were retrieved or cited on the last turn.")
-        return
-    for did in ids:
+        return []
+    out: list[dict[str, object]] = []
+    for did in sorted(set(doc_ids)):
         doc = index.read(did, start=0, length=500)
         if "error" in doc:
-            print(f"  [{did}] {doc['error']}")
+            out.append({"doc_id": did, "error": doc["error"]})
         else:
-            snippet = str(doc["text"]).replace("\n", " ").strip()
-            print(f"  [{did}] {doc['title']}: {snippet[:360]}")
+            out.append(doc)
+    return out
 
 
 def _load_model_universal(
@@ -286,7 +283,11 @@ def run_single_query(
     query_head_path: Path | None = None,
     kv_top_k: int = 4,
     show_sources: bool = False,
+    show_think: bool = True,
+    show_trace: bool = True,
+    plain: bool = False,
 ) -> RolloutTrace | None:
+    tui = ResearchTUI(plain=plain)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, tokenizer = _load_model_universal(checkpoint_path, tokenizer_path, device)
     index = _open_hybrid_index(index_dir, use_embeddinggemma2=use_embeddinggemma2, mrl_dim=mrl_dim)
@@ -294,7 +295,7 @@ def run_single_query(
     try:
         if use_kv_cache and index is not None:
             if isinstance(model, CoreGradByteLM) or isinstance(tokenizer, ByteTokenizer):
-                print("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
+                tui.print_info("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
             else:
                 session = _LatentKVSession(
                     model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k
@@ -318,35 +319,16 @@ def run_single_query(
             max_new_tokens_per_turn=max_new,
             temperature=temperature,
         )
-        print(f"Question : {question}")
-        if trace.tool_calls_raw:
-            print(f"Tools    : {trace.tool_calls_raw}")
-        print(f"Answer   : {trace.final_answer}")
-        if trace.cited_doc_ids:
-            print(f"Citations: {', '.join(sorted(set(trace.cited_doc_ids)))}")
+        tui.render_trace(trace, show_think=show_think, show_trace=show_trace, show_question=True)
         if show_sources and index is not None:
-            _print_sources(index, trace.cited_doc_ids or trace.retrieved_doc_ids)
+            tui.print_sources(_collect_sources(index, trace.cited_doc_ids or trace.retrieved_doc_ids))
         return trace
     finally:
         if index is not None:
             index.close()
 
 
-def _print_help() -> None:
-    print(
-        "Commands:\n"
-        "  /docs [filter]   List documents in the mounted Markdown index\n"
-        "  /search <query>  Run hybrid EmbeddingGemma 2 + script-BM25 search directly\n"
-        "  /sources         Inspect retrieved/cited passages from the last answer\n"
-        "  /trace           Toggle showing tool call traces\n"
-        "  /calc <expr>     Run a coregrad-DSL expression directly in the sandbox\n"
-        "  /examples        Show sample multilingual queries\n"
-        "  /help            Show this help message\n"
-        "  /quit            Exit the session (or 'exit', ':q')"
-    )
-
-
-def _print_examples(demo_dir: Path | None = None) -> None:
+def _load_examples(demo_dir: Path | None = None) -> list[dict[str, str]]:
     questions: list[dict[str, str]] = list(MULTILINGUAL_DEMO_QUESTIONS)
     if demo_dir is not None and (demo_dir / "_demo_questions.json").exists():
         try:
@@ -355,10 +337,7 @@ def _print_examples(demo_dir: Path | None = None) -> None:
                 questions = loaded
         except (OSError, json.JSONDecodeError):
             pass
-    print("Sample queries:")
-    for item in questions[:9]:
-        lang = item.get("lang", item.get("title", "ex"))
-        print(f"  [{lang:4s}] {item['question']}")
+    return questions
 
 
 def run_interactive_chat(
@@ -373,7 +352,11 @@ def run_interactive_chat(
     query_head_path: Path | None = None,
     kv_top_k: int = 4,
     demo_dir: Path | None = None,
+    show_think: bool = True,
+    show_trace: bool = True,
+    plain: bool = False,
 ) -> None:
+    tui = ResearchTUI(plain=plain)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, tokenizer = _load_model_universal(checkpoint_path, tokenizer_path, device)
     index = _open_hybrid_index(index_dir, use_embeddinggemma2=use_embeddinggemma2, mrl_dim=mrl_dim)
@@ -382,28 +365,34 @@ def run_interactive_chat(
     kv_session: _LatentKVSession | None = None
     if use_kv_cache and index is not None:
         if isinstance(model, CoreGradByteLM) or isinstance(tokenizer, ByteTokenizer):
-            print("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
+            tui.print_info("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
         else:
             kv_session = _LatentKVSession(
                 model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k
             )
 
     is_byte = isinstance(model, CoreGradByteLM)
-    ret_tag = "none"
+    ret_tag = "none (pure cognitive core + coregrad-DSL)"
     if index is not None:
-        vec_tag = f"EmbeddingGemma2({index.vector_dim}d)+BM25" if (index.embedder is not None and index.has_vectors) else "script-BM25"
-        n_docs = len(index.list_docs(limit=10000))
-        ret_tag = f"{vec_tag}, {n_docs} docs"
-    mode_tag = f"kv-cache(k={kv_top_k})" if kv_session is not None else "4-tool"
-    print(
-        f"coregrad research CLI ready | {model.cfg.name} ({model.num_parameters()/1e6:.1f}M, "
-        f"{'UTF-8 Byte' if is_byte else 'BPE'}) on {device} | mode={mode_tag} | index={ret_tag}"
+        vec_tag = (
+            f"EmbeddingGemma2({index.vector_dim}d) + Script-BM25"
+            if (index.embedder is not None and index.has_vectors)
+            else "Script-BM25"
+        )
+        n_docs = len(index.list_docs(limit=100_000))
+        ret_tag = f"{vec_tag} ({n_docs:,} docs)"
+    mode_tag = f"kv-cache(k={kv_top_k})" if kv_session is not None else "4-tool + coregrad-DSL"
+    tui.print_banner(
+        model_name=model.cfg.name,
+        params_m=model.num_parameters() / 1e6,
+        is_byte=is_byte,
+        device=str(device),
+        mode_tag=mode_tag,
+        index_tag=ret_tag,
     )
-    print("Type a question in any supported language, or /help for commands (/examples, /docs, /sources, /calc, /quit).")
     if demo_dir is not None:
-        _print_examples(demo_dir)
+        tui.print_examples(_load_examples(demo_dir))
 
-    show_trace = True
     last_trace: RolloutTrace | None = None
     max_new = 220 if is_byte else 160
 
@@ -420,57 +409,50 @@ def run_interactive_chat(
             if low in {"exit", "quit", ":q", "/quit", "/exit"}:
                 break
             if low == "/help":
-                _print_help()
+                tui.print_help()
+                continue
+            if low == "/think":
+                show_think = not show_think
+                tui.print_info(f"[think] {'ON' if show_think else 'OFF'}", style="cyan")
                 continue
             if low == "/trace":
                 show_trace = not show_trace
-                print(f"[trace] {'ON' if show_trace else 'OFF'}")
+                tui.print_info(f"[trace] {'ON' if show_trace else 'OFF'}", style="yellow")
                 continue
             if low == "/examples":
-                _print_examples(demo_dir)
+                tui.print_examples(_load_examples(demo_dir))
                 continue
             if low == "/sources":
                 if last_trace is None:
-                    print("[sources] Ask a question first.")
+                    tui.print_info("[sources] Ask a question first.")
                 else:
-                    _print_sources(index, last_trace.cited_doc_ids or last_trace.retrieved_doc_ids)
+                    tui.print_sources(_collect_sources(index, last_trace.cited_doc_ids or last_trace.retrieved_doc_ids))
                 continue
             if low.startswith("/docs"):
                 if index is None:
-                    print("[docs] No index mounted.")
+                    tui.print_info("[docs] No index mounted.")
                 else:
                     flt = question[5:].strip()
-                    docs = index.list_docs(filter_text=flt, limit=30)
-                    if not docs:
-                        print("[docs] No matching documents.")
-                    else:
-                        for d in docs:
-                            print(f"  {d['doc_id']}  {d['title']}")
+                    tui.print_docs(index.list_docs(filter_text=flt, limit=30))
                 continue
             if low.startswith("/search "):
                 if index is None:
-                    print("[search] No index mounted.")
+                    tui.print_info("[search] No index mounted.")
                 else:
                     q = question[8:].strip()
-                    hits = index.search(q, k=3)
-                    if not hits:
-                        print("[search] No hits.")
-                    else:
-                        for h in hits:
-                            snip = h.text.replace("\n", " ").strip()[:240]
-                            print(f"  [{h.doc_id}] ({h.score:.4f}) {h.title}: {snip}")
+                    tui.print_search_hits(index.search(q, k=5))
                 continue
             if low.startswith("/calc "):
                 expr = question[6:].strip()
                 try:
-                    print(f"[dsl] {safe_dsl(expr)}")
+                    tui.print_info(f"[coregrad-DSL] {expr}  =>  {safe_dsl(expr)}", style="bold green")
                 except Exception as exc:  # noqa: BLE001
-                    print(f"[dsl error] {exc}")
+                    tui.print_info(f"[coregrad-DSL error] {exc}", style="bold red")
                 continue
 
             if kv_session is not None:
                 answer, docs, mode = kv_session.answer(question)
-                print(f"[kv-cache:{mode}] docs={docs}")
+                tui.print_info(f"[kv-cache:{mode}] docs={docs}")
                 print(f"coregrad> {answer}")
                 continue
 
@@ -485,11 +467,7 @@ def run_interactive_chat(
                 temperature=temperature,
             )
             last_trace = trace
-            if show_trace and trace.tool_calls_raw:
-                print(f"[tools] {trace.tool_calls_raw}")
-            print(f"coregrad> {trace.final_answer}")
-            if trace.cited_doc_ids:
-                print(f"[citations] {', '.join(sorted(set(trace.cited_doc_ids)))}  (type /sources to inspect)")
+            tui.render_trace(trace, show_think=show_think, show_trace=show_trace, show_question=False)
     finally:
         if index is not None:
             index.close()

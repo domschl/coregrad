@@ -430,8 +430,16 @@ class HybridMarkdownIndex:
 
         if self.embedder is not None and chunk_texts:
             batches: list[np.ndarray] = []
-            for i in range(0, len(chunk_texts), embed_batch_size):
+            total_chunks = len(chunk_texts)
+            report_every = max(embed_batch_size * 200, 10_000)
+            for i in range(0, total_chunks, embed_batch_size):
                 batches.append(self.embedder.encode_documents(chunk_texts[i : i + embed_batch_size]))
+                done = min(i + embed_batch_size, total_chunks)
+                if total_chunks >= 5000 and (done % report_every < embed_batch_size or done == total_chunks):
+                    print(
+                        f"  [embed] {done:,}/{total_chunks:,} chunks ({100.0 * done / total_chunks:.1f}%)",
+                        flush=True,
+                    )
             mat = np.concatenate(batches, axis=0).astype(np.float32)
             np.save(self.vec_path, mat)
             self._vectors = np.load(self.vec_path, mmap_mode="r")

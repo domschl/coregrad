@@ -131,6 +131,9 @@ def main() -> int:
     p_chat.add_argument("--temperature", type=float, default=0.0)
     p_chat.add_argument("--ask", type=str, default=None, help="Run a single non-interactive query and exit")
     p_chat.add_argument("--show-sources", action="store_true", help="Print retrieved/cited source snippets with --ask")
+    p_chat.add_argument("--no-think", action="store_true", help="Hide <|think|> reasoning panels by default")
+    p_chat.add_argument("--no-trace", action="store_true", help="Hide <|call|> tool/DSL trace panels by default")
+    p_chat.add_argument("--plain", action="store_true", help="Disable Rich TUI styling (plain text output)")
     p_chat.add_argument(
         "--kv-cache",
         action="store_true",
@@ -282,6 +285,9 @@ def main() -> int:
             query_head_path=args.query_head,
             kv_top_k=args.kv_top_k,
             show_sources=args.show_sources,
+            show_think=not args.no_think,
+            show_trace=not args.no_trace,
+            plain=args.plain,
         )
         return 0
 
@@ -296,6 +302,9 @@ def main() -> int:
         query_head_path=args.query_head,
         kv_top_k=args.kv_top_k,
         demo_dir=demo_dir,
+        show_think=not args.no_think,
+        show_trace=not args.no_trace,
+        plain=args.plain,
     )
     return 0
 
