@@ -461,7 +461,47 @@ To test whether purely self-learned routing upgrades outperform 1-stage fixed-by
 **Verdict:**
 1. **Entropy-Adaptive (`Arm 2`) worked exactly as designed** — compressing `Bits/Chunk` spread from `2.66× → 1.65×` (`bo=5.96 B/chk`, `zh=2.39 B/chk`), winning overall BPB (`1.4125`) and every high-entropy language (`en −0.032`, `cosmo −0.042`, `fr/de/la/zh`), though `target_bits=4.8` lowered mean `R` from `4.1 → 3.1` (`+20%` wall-clock). At `L=8,192`, Baseline (`1.4140`) and Entropy-Adaptive (`1.4124`) are within `0.0016 BPB`.
 2. **2-Stage Hierarchical (`Arm 3`) was fastest (`41.3 min`, `6.14 GB`) and crushed `code` (`−0.116 BPB`) and `finemath` (`−0.037 BPB`)** with crisp word-level European chunks, but its fixed `R0×R1 ≈ 5.5` over-compressed Chinese (`14.4 Bits/Chunk`, `+0.092 BPB`) and hurt grammar (`46.9%`) with only 1 byte enc/dec layer.
-3. **Practical Decision:** Our `75M` 1-stage architecture (`coregrad_75m_byte_9lang_p4gb`) needs **no from-scratch restart** — it already sits on the Pareto frontier (`1.1272 BPB` at `8k`), and because Entropy-Adaptive adds zero parameters, we can optionally enable a speed-neutral `target_bits ≈ 5.8–6.0` when resuming `75M` if desired.
+3. **Practical Decision:** Our `75M` 1-stage architecture (`coregrad_75m_byte_9lang_p4gb`) needs **no from-scratch restart** — it already sits on the Pareto frontier (`1.1272 BPB` at `8k`), and because Entropy-Adaptive adds zero parameters, we enabled a speed-neutral `target_bits = 5.8` when resuming `75M` from `4.0 → 8.0 GB`.
+
+### 5.6 Phase 5.3B Stage 1B (`4.0 → 8.0 GB` Plateau) & Stage 2 (`8,192 B` 50/50 Interleaved Decay, `9.5 GB` Cumulative)
+
+Following the 3-arm routing A/B (§5.5), we completed our flagship universal multi-script cognitive core **`coregrad-75m-hnet-v2-conv`** (`74.73M` total / `74.47M` active non-emb, `d=896`, `14Q/7KV`, `2+4×3+2` Outer GRU, zero tokenizer) in two seamless stages on a single RTX 4070 Ti:
+
+1. **Stage 1B — Plateau Continuation (`4.0 → 8.0 GB` UTF-8, `coregrad_75m_byte_9lang_p4gb`):** Resumed `ckpt_4.0GB.pt` (`step 7,629 → 15,258`, flat WSD plateau `lr=8e-4 / muon_lr=0.015`) with speed-neutral **Entropy-Adaptive routing (`--target-bits-per-chunk 5.8`)**. Throughput actually *increased* slightly (`82.2k → 84.7k B/s`, `876 min`, `7.24 GB` VRAM), dropping flat-plateau `mean_bpb` from `1.1414 →` **`1.1125` (`−0.0289 BPB`)** with **`zh`** posting the largest single-domain drop (`2.1166 → 2.0394`, **`−0.0772 BPB`**). Archived as `ckpt_8.0GB.pt`.
+2. **Stage 2 — Native `8,192 B` 50/50 Interleaved Pre/Post WSD Cosine Decay (`coregrad_75m_byte_9lang_stage2_interleaved`, `1.50 GB`, `9.50 GB` cumulative):** Built `data/phase5_byte/sft/{train,val}.jsonl` ([`prepare_multilingual_sft.py`](../scripts/prepare_multilingual_sft.py): `193,250` Phase 5 English tool/`coregrad-DSL`/RAG/chat trajectories + `16,000` programmatically verified localized `calc`/`coregrad-DSL`/`search`+cite/abstention trajectories across `de, fr, la, grc, ar, sa, bo, zh`), added an SFT-mask guard in [`hnet.py`](../src/coregrad/model/hnet.py) (`bool((targets != -100).all())`) so pretraining replay uses `target_bits = 5.8` while assistant-masked SFT uses crisp `target_ratio = 4.5`, and ran `--init-from ckpt_8.0GB.pt --init-optimizer --decay-only` at **`L=8,192 B`** (`mb=1, ga=64`, `2,861` steps, `289.5 min`, `89.2k B/s`, `6.34 GB` VRAM — **zero separate SFT**!).
+
+#### 12-Domain Multi-Script Progression (`4.0 GB` → `8.0 GB` → `9.5 GB` Post-Trained Stage 2)
+
+| Domain | Script / Role | `4.0 GB` Plateau (`4k`) | `8.0 GB` Plateau (`4k`, `tb=5.8`) | **Stage 2 (`4k`)** | **Stage 2 (`8k`)** | `Δ(Stage 2 8k − 4 GB 4k)` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **`bo`** | Tibetan (3B/ch) | `0.5527` | `0.5443` | `0.5090` | **`0.4980`** | `−0.0547` |
+| **`code`** | Reasoning Anchor | `0.6603` | `0.6600` | `0.6093` | **`0.5504`** | **`−0.1099`** |
+| **`sa`** | Sanskrit Devanagari (3B/ch) | `0.7489` | `0.7372` | `0.6926` | **`0.6770`** | `−0.0719` |
+| **`cosmo`** | Reasoning Anchor | `0.8945` | `0.8669` | `0.7812` | **`0.7676`** | **`−0.1269`** |
+| **`grc`** | Classical Greek (2B/ch) | `0.9297` | `0.8928` | `0.8291` | **`0.8169`** | **`−0.1128`** |
+| **`finemath`** | Reasoning Anchor | `1.0643` | `1.0378` | `0.9624` | **`0.9314`** | **`−0.1329`** |
+| **`ar`** | Arabic (2B/ch) | `1.1440` | `1.1139` | `1.0488` | **`1.0337`** | **`−0.1103`** |
+| **`fr`** | French (Latin) | `1.2370` | `1.2058` | `1.1397` | **`1.1200`** | **`−0.1170`** |
+| **`en`** | English (Latin) | `1.2880` | `1.2657` | `1.1938` | **`1.1778`** | **`−0.1102`** |
+| **`de`** | German (Latin) | `1.4804` | `1.4443` | `1.3669` | **`1.3516`** | **`−0.1288`** |
+| **`la`** | Classical Latin | `1.5802` | `1.5420` | `1.4764` | **`1.4641`** | **`−0.1161`** |
+| **`zh`** | Chinese Han (3B/ch) | `2.1166` | `2.0394` | `1.9051` | **`1.8879`** | **`−0.2287`** |
+| **Mean (12 Domains)** | **6 Scripts / 9 Langs** | `1.1414` | `1.1125` | **`1.0429`** | **`1.0230`** | **`−0.1184`** |
+
+- **Zero Forgetting & Tight Cross-Script Equilibrium:** Interleaving 50% SFT into the `8,192 B` WSD decay *improved* base language modeling by **`−0.0696 BPB`** over the `8.0 GB` plateau (`1.1125 → 1.0429` at `4k`, **`1.0230`** at `8k`), dropped greedy repetition to **`29.5%`** (`rep4(T=0.7) = 1.25%` — the lowest ever recorded in `coregrad`), stabilized `actRMS = 2.46`, `loop_cos = 0.824`, `gate = 0.929`, `grammar = 84.4%`, and equalized cross-script information density to **`4.08–4.84 Bits/Chunk`** across `ar/grc/fr/la/de/en/zh` (`bo = 6.05 B/chk`, `zh = 2.54 B/chk`).
+
+#### Locked Cognitive Core Benchmarks vs. Prior `coregrad` BPE & Byte Checkpoints
+
+| Checkpoint | Params (Non-Emb) | Languages | Gate 2 Syntax / Calc / Retr / Cite(Halluc) / Abstain | `coregrad-DSL` (Logic) | OOD Chat / GSM8K (Syn) | OOD SQuAD EM / Unans. Abstain / Cite(Halluc) |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `coregrad-125m` (`sft_v2`, `6.0B` BPE) | `124.7M` (`112M`) | `1` (EN) | `100% / 100% / 94.4% / 96.7%(0h) / 100%` | *N/A* | `100% / 4.0% (100%)` | `24.0% / 16.0% / 80.0%(0h)` |
+| `coregrad-32m-gru` (`3.5B` BPE, interleaved) | `33.0M` (`24.6M`) | `1` (EN) | `100% / 100% / 100% / 100%(0h) / 100%` | **`98.8%`** (`95.0%`) | `100% / 10.0% (100%)` | `24.0% / 36.0% / 40.0%(0h)` |
+| `gate4_32m_hnet_sft` (`1.2 GB` Byte, `4 KB`) | `25.6M` (`25.4M`) | `1` (EN) | `100% / 100% / 91.1% / 96.7%(0h) / 100%` | `90.0%` (`60.0%`) | `100% / 4.0% (100%)` | `6.0% / 4.0% / 0.0%(0h)` |
+| **`coregrad-75m-byte` Stage 2 (`9.5 GB`, `8 KB`)** | **`74.7M` (`74.5M`)** | **`9` (6 scripts)** | **`100% / 100% / 98.9% / 98.9%(0h) / 100%`** | **`96.2%`** (`85.0%`) | **`100% / 10.0% (100%)`** | **`24.0%` / `50.0%` / `0.0%*(27h)`** |
+
+- **One Tokenizer-Free 9-Language Core Matches Our Flagship English BPE Cores:** Without any separate SFT pass, `coregrad-75m-byte` Stage 2 achieved **`100.0%` (`372/372`)** Gate 2 syntax, **`100.0%` (`100/100`)** calc, **`98.9%` (`89/90`)** grounded retrieval with **`0` hallucinated citations**, **`100.0%` (`30/30`)** abstention, **`96.2%` (`154/160`)** `coregrad-DSL` (**`100%`** on bindings, pipelines, and SymPy symbolic; `85.0%` unseen-vocab `prove()` logic), **`100%` (`4/4`)** clean OOD chat routing, **`10.0%` (`5/50`, `148/148` syntax)** held-out GSM8K (tying our `3.5B` English BPE record and `2.5×` `125M`!), **`24.0%`** OOD SQuAD v2 span EM (`4×` Gate 4's `4 KB` score), and a new project record **`50.0%`** SQuAD v2 unanswerable abstention.
+- **Live 9-Language Tool-Calling Verification (`100%` Across All 9 Languages):** On live `T=0.0` probes across all 9 trained languages (`EN, DE, FR, LA, GRC, AR, SA, BO, ZH`), the model achieved **`9/9 (100%)`** valid ASCII `calc(...)`/`coregrad-DSL` tool calls with exact arithmetic/symbolic answers rendered natively in each script (including polytonic Greek `Ὁ ἀριθμός ἐστιν 2180.`, Sanskrit `उत्तरम् 3333 अस्ति।`, Tibetan `ལན་ནི་ 55 ཡིན།`, Arabic `النتيجة هي 9.`, and Chinese `计算结果是 5。`). On grounded retrieval probes, German (`DE-RAG`) retrieved `d001`, answered accurately, and cited `<|cite|>d001<|/cite|>`; Tibetan (`BO-RAG`) retrieved `d002` and extracted the exact Tibetan fact (`3656 སྨི་ཡོད།`); Chinese (`ZH-RAG`) cleanly called `search(...)` and honestly abstained when whitespace-only `InMemoryBM25Retriever` returned zero hits (highlighting why non-spaced CJK/Tibetan retrieval needs our hybrid `EmbeddingGemma 2` retriever at runtime).
+- **\*Root-Cause Diagnostic for `squad_cite_rate = 0.0% (27h)`:** Inspecting SQuAD v2 rollouts revealed a crisp, byte-level **doc-ID prefix prior**: all synthetic SFT training trajectories used 3-digit `d0xx` IDs (`d001`..`d099`), whereas [`eval_ood.py`](../scripts/eval_ood.py) assigns 4-digit `d10xx` IDs (`d1000`..`d1049`). The model extracted the exact SQuAD answer span (`"Middle East"`, `"9.8 million"`) and then emitted `<|cite|>d0012<|/cite|>` for `d1002` and `<|cite|>d0005<|/cite|>` for `d1005` (`d1000 → d0100`). Randomizing doc-ID prefixes/lengths (`d001`, `d1042`, `doc_7a`, `p912`) in synthetic SFT is a clean 2-line fix for any subsequent polish pass.
 
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
