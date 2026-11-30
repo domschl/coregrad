@@ -29,8 +29,8 @@ First install the optional retrieval dependencies (`transformers`, `sentence-tra
 uv sync --extra dev --extra retrieval
 ```
 
-### Option A: Hybrid `EmbeddingGemma 2` + SQLite FTS5 BM25 (Recommended)
-Combines dense semantic vectors from [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2) (Apache-2.0, Matryoshka truncation to `256d` or `768d`) with SQLite FTS5 BM25 (`porter unicode61` stemming + stopword filtering), fused via Reciprocal Rank Fusion (RRF):
+### Option A: Hybrid `EmbeddingGemma 2` + Script-Aware SQLite FTS5 BM25 (Recommended)
+Combines dense semantic vectors from [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2) (Apache-2.0, 100+ languages, Matryoshka truncation to `256d` or `768d`) with **script-aware SQLite FTS5 BM25** (Unicode diacritic folding for German/French/Greek/Arabic/Sanskrit, *tsheg*-syllable & bigram tokenization for Tibetan, and character bigram/unigram tokenization for Chinese/Japanese), fused via Reciprocal Rank Fusion (RRF):
 
 ```bash
 uv run python scripts/research_cli.py index /path/to/markdown_dir \
@@ -40,11 +40,12 @@ uv run python scripts/research_cli.py index /path/to/markdown_dir \
   --chunk-chars 1000
 ```
 
-- **Why `--chunk-chars 1000`?** Compact ~250-token chunks mean `search(query, k=3)` uses ~750 tokens, fitting comfortably inside a 2,048-token context window alongside `<|think|>` traces and follow-up `read()` / `calc()` calls.
+- **Auto-detection:** Indexing writes `meta.json` alongside `index.sqlite` and `embeddings.npy`, so `research_cli.py chat --index data/index/my_library` automatically attaches `EmbeddingGemma 2` at the matching `mrl_dim` unless you pass `--bm25-only`.
+- **Why `--chunk-chars 1000`?** Compact passages let `search(query, k=3)` fit cleanly inside `coregrad-75m-byte`'s `8,192 B` context window alongside `<|think|>` traces and follow-up `read()` / `calc()` calls.
 - **Why `--mrl-dim 256`?** Matryoshka truncation cuts vector storage and dot-product latency by 3× vs. 768d with minimal retrieval quality loss.
 
-### Option B: Zero-Download BM25-Only Mode
-If you want instant indexing with zero embedding model downloads (or no GPU memory used by the embedder), omit `--use-embeddinggemma2`:
+### Option B: Zero-Download Script-Aware BM25 Mode
+If you want instant indexing with zero embedding model downloads (or no GPU memory used by the embedder), omit `--use-embeddinggemma2` (all 9 flagship scripts still match cleanly via script-aware FTS5 BM25):
 
 ```bash
 uv run python scripts/research_cli.py index /path/to/markdown_dir --out data/index/my_library
@@ -54,41 +55,50 @@ uv run python scripts/research_cli.py index /path/to/markdown_dir --out data/ind
 
 ## 4. Querying Your Library
 
+If you omit `--checkpoint`, `research_cli.py chat` automatically loads the local flagship checkpoint (`runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt` if present).
+
 ### Interactive Research Session
 ```bash
-uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
-  --index data/index/my_library \
-  --use-embeddinggemma2 --mrl-dim 256
+uv run python scripts/research_cli.py chat --index data/index/my_library
 ```
+
+Interactive commands inside the session:
+- `/docs [filter]` — list indexed documents (`doc_id` and title)
+- `/search <query>` — test hybrid `EmbeddingGemma 2` + script-aware BM25 search directly
+- `/sources` — inspect full retrieved/cited passages from the last answer
+- `/trace` — toggle showing `<|call|>` tool invocations
+- `/calc <expr>` — run any `coregrad-DSL` expression directly in the sandbox (arithmetic, pipelines, SymPy, `prove(...)`)
+- `/examples` — show ready-to-paste multilingual sample queries
+- `/help`, `/quit` (`exit`, `:q`)
 
 ### Single Non-Interactive Query
 ```bash
 uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
   --index data/index/my_library \
-  --use-embeddinggemma2 --mrl-dim 256 \
+  --show-sources \
   --ask "What are the main causes discussed across the indexed articles?"
 ```
 
 ---
 
-## 5. Reproducible Public Demo (Try It Without Private Data)
+## 5. One-Command Multilingual Public Demo (Try It Without Private Data)
 
-To verify the full hybrid indexing + CLI pipeline strictly on open-licensed data:
+Launch a self-contained **9-language / 6-script public-domain demo library** (`EN, DE, FR, LA, GRC, AR, SA, BO, ZH` — zero Hugging Face dataset cache needed) indexed automatically with `EmbeddingGemma 2` + script-aware BM25:
 
 ```bash
-# 1. Export 35 held-out public Wikipedia articles from SQuAD v2 validation as Markdown
-uv run python scripts/build_public_demo_library.py
+# Interactive 9-language demo session (auto-builds & indexes data/demo_multilingual)
+uv run python scripts/research_cli.py chat --demo
 
-# 2. Index with EmbeddingGemma 2 + SQLite FTS5 BM25
-uv run python scripts/research_cli.py index data/demo_library \
-  --out data/index/demo_hybrid --use-embeddinggemma2 --mrl-dim 256
+# Single query with source snippets (or add --bm25-only to skip EmbeddingGemma 2)
+uv run python scripts/research_cli.py chat --demo --show-sources \
+  --ask "In what year did Voyager 1 cross the heliopause, and at how many AU?"
+```
 
-# 3. Query interactively or via --ask
-uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
-  --index data/index/demo_hybrid --use-embeddinggemma2 --mrl-dim 256
+You can also export the SQuAD v2 English demo articles (`35` articles) via:
+
+```bash
+uv run python scripts/build_public_demo_library.py            # SQuAD v2 English articles
+uv run python scripts/build_public_demo_library.py --multilingual  # 9-language demo only
 ```
 
 ---

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +14,15 @@ from typing import Protocol
 
 import numpy as np
 
-_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+# Script-aware Unicode tokenization: Latin/Greek/Arabic/Cyrillic/Indic words + Tibetan syllables + CJK n-grams.
+_CJK_RUN_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]+")
+_TIBETAN_RUN_RE = re.compile(r"[\u0F00-\u0FFF]+")
+_TIBETAN_SPLIT_RE = re.compile(r"[\u0F0B\u0F0C\u0F0D\u0F0E\u0F0F\u0F11\u0F14\s]+")
+# Match general Unicode words including combining diacritics / Indic vowel signs (Devanagari, Greek, Arabic, Latin)
+_UNICODE_WORD_RE = re.compile(
+    r"(?:[^\W\d_\u0F00-\u0FFF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]|[\u0300-\u036F\u0591-\u05C7\u064B-\u065F\u0900-\u0963\u0966-\u097F]|[0-9_])+"
+)
+_ASCII_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
 _STOPWORDS = frozenset(
     {
         "a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does",
@@ -117,18 +127,59 @@ class EmbeddingGemma2Embedder:
         return self._encode(texts, prompt_name="query")
 
 
-def _tokenize_bm25(text: str, drop_stopwords: bool = False) -> list[str]:
-    toks = [t.lower() for t in _WORD_RE.findall(text)]
+def _fold_diacritics(token: str) -> str:
+    """Fold Latin/Greek/Arabic diacritics (e.g., polytonic Greek, German umlauts) for tolerant BM25 matching."""
+    nfd = unicodedata.normalize("NFD", token)
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
+def _tokenize_bm25(
+    text: str,
+    drop_stopwords: bool = False,
+    *,
+    include_folded: bool = False,
+) -> list[str]:
+    """Script-aware tokenizer supporting spaced Unicode scripts, Tibetan syllables, and CJK n-grams."""
+    norm = unicodedata.normalize("NFKC", text)
+    toks: list[str] = []
+
+    # 1. Spaced Unicode words (Latin + accents, Greek, Arabic, Devanagari/Sanskrit, Cyrillic, numbers)
+    for m in _UNICODE_WORD_RE.finditer(norm):
+        w = m.group(0).strip("_").lower()
+        if not w:
+            continue
+        toks.append(w)
+        if include_folded:
+            folded = _fold_diacritics(w)
+            if folded and folded != w:
+                toks.append(folded)
+
+    # 2. Tibetan syllables (tsheg/shad-delimited) + adjacent syllable bigrams
+    for m in _TIBETAN_RUN_RE.finditer(norm):
+        syls = [s for s in _TIBETAN_SPLIT_RE.split(m.group(0)) if s]
+        toks.extend(syls)
+        toks.extend(syls[i] + syls[i + 1] for i in range(len(syls) - 1))
+
+    # 3. CJK / Han / Kana character bigrams + unigrams (no whitespace in Chinese/Japanese)
+    for m in _CJK_RUN_RE.finditer(norm):
+        run = m.group(0)
+        if len(run) == 1:
+            toks.append(run)
+        else:
+            toks.extend(run[i : i + 2] for i in range(len(run) - 1))
+            toks.extend(run)
+
     if not drop_stopwords:
         return toks
-    filtered = [t for t in toks if t not in _STOPWORDS and len(t) > 1]
+    # Keep single non-ASCII characters (e.g. CJK Hanzi) while dropping 1-char ASCII noise & English stopwords
+    filtered = [t for t in toks if t not in _STOPWORDS and (len(t) > 1 or ord(t[0]) > 127)]
     return filtered or toks
 
 
 def chunk_markdown_text(
     text: str, chunk_chars: int = 1000, overlap_chars: int = 150
 ) -> list[tuple[int, int, str]]:
-    """Split document into compact ~250-token passages preserving exact character offsets."""
+    """Split document into compact ~250-token passages preserving exact character offsets across scripts."""
     n = len(text)
     if n == 0:
         return []
@@ -140,14 +191,18 @@ def chunk_markdown_text(
     while pos < n:
         end = min(n, pos + chunk_chars)
         if end < n:
-            # Prefer breaking on paragraph or sentence boundary
-            para_break = text.rfind("\n\n", pos + chunk_chars // 2, end)
+            search_lo = pos + chunk_chars // 2
+            para_break = text.rfind("\n\n", search_lo, end)
             if para_break != -1:
                 end = para_break
             else:
-                sent_break = text.rfind(". ", pos + chunk_chars // 2, end)
-                if sent_break != -1:
-                    end = sent_break + 1
+                best_sent = -1
+                for delim in (". ", "。", "། ", "།", "। ", "।", "؟ ", "\n"):
+                    idx = text.rfind(delim, search_lo, end)
+                    if idx != -1:
+                        best_sent = max(best_sent, idx + len(delim))
+                if best_sent != -1:
+                    end = best_sent
         snippet = text[pos:end].strip()
         if snippet:
             chunks.append((pos, end, snippet))
@@ -261,8 +316,8 @@ _ENGLISH_MARKERS = frozenset(
 
 
 def is_likely_english(text: str, min_marker_ratio: float = 0.06) -> bool:
-    """Fast, zero-dependency heuristic to filter non-English full texts for English-only cores."""
-    toks = _tokenize_bm25(text[:4000], drop_stopwords=False)
+    """Fast, zero-dependency heuristic to filter non-English full texts for legacy English-only cores."""
+    toks = [t.lower() for t in _ASCII_WORD_RE.findall(text[:4000])]
     if len(toks) < 12:
         return True
     eng_hits = sum(1 for t in toks if t in _ENGLISH_MARKERS)
@@ -270,19 +325,38 @@ def is_likely_english(text: str, min_marker_ratio: float = 0.06) -> bool:
 
 
 class HybridMarkdownIndex:
-    """Persistent SQLite FTS5 BM25 + optional EmbeddingGemma 2 dense vector index fused via RRF."""
+    """Persistent SQLite FTS5 script-aware BM25 + optional EmbeddingGemma 2 dense vector index fused via RRF."""
 
     def __init__(self, index_dir: Path, embedder: Embedder | None = None) -> None:
         self.index_dir = index_dir
         self.index_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.index_dir / "index.sqlite"
         self.vec_path = self.index_dir / "embeddings.npy"
+        self.meta_path = self.index_dir / "meta.json"
         self.embedder = embedder
         self._conn = sqlite3.connect(str(self.db_path))
         self._init_schema()
         self._vectors: np.ndarray | None = None
         if self.vec_path.exists():
             self._vectors = np.load(self.vec_path, mmap_mode="r")
+
+    @property
+    def has_vectors(self) -> bool:
+        return self._vectors is not None and len(self._vectors) > 0
+
+    @property
+    def vector_dim(self) -> int | None:
+        if not self.has_vectors or self._vectors is None:
+            return None
+        return int(self._vectors.shape[-1])
+
+    def load_meta(self) -> dict[str, object]:
+        if self.meta_path.exists():
+            try:
+                return dict(json.loads(self.meta_path.read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError):
+                return {}
+        return {}
 
     def close(self) -> None:
         self._conn.close()
@@ -305,8 +379,8 @@ class HybridMarkdownIndex:
                 text TEXT NOT NULL
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-                title, text, content='chunks', content_rowid='chunk_id',
-                tokenize='porter unicode61'
+                title, text, aux_tokens,
+                tokenize='unicode61 remove_diacritics 2'
             );
             """
         )
@@ -319,7 +393,7 @@ class HybridMarkdownIndex:
         overlap_chars: int = 150,
         embed_batch_size: int = 64,
     ) -> dict[str, int]:
-        # Drop and recreate tables so FTS5 external-content index and AUTOINCREMENT chunk_ids
+        # Drop and recreate tables so FTS5 and AUTOINCREMENT chunk_ids
         # always start cleanly at 1 with zero stale rows across re-indexes.
         self._conn.executescript(
             """
@@ -344,9 +418,10 @@ class HybridMarkdownIndex:
                     (doc.doc_id, doc.title, start, end, snippet),
                 )
                 rowid = cur.lastrowid
+                aux_tokens = " ".join(_tokenize_bm25(f"{doc.title} {snippet}", include_folded=True))
                 cur.execute(
-                    "INSERT INTO chunks_fts(rowid, title, text) VALUES (?, ?, ?)",
-                    (rowid, doc.title, snippet),
+                    "INSERT INTO chunks_fts(rowid, title, text, aux_tokens) VALUES (?, ?, ?, ?)",
+                    (rowid, doc.title, snippet, aux_tokens),
                 )
                 chunk_texts.append(f"{doc.title}\n{snippet}")
         self._conn.commit()
@@ -361,6 +436,15 @@ class HybridMarkdownIndex:
         elif self.vec_path.exists():
             self.vec_path.unlink()
             self._vectors = None
+
+        meta: dict[str, object] = {
+            "docs": len(docs),
+            "chunks": len(chunk_texts),
+            "has_vectors": bool(self._vectors is not None),
+            "mrl_dim": int(self._vectors.shape[-1]) if self._vectors is not None else None,
+            "model_id": getattr(self.embedder, "model_id", None) if self.embedder is not None else None,
+        }
+        self.meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
         return {"docs": len(docs), "chunks": len(chunk_texts), "has_vectors": int(self._vectors is not None)}
 
@@ -403,14 +487,25 @@ class HybridMarkdownIndex:
         return stats
 
     def _bm25_ranks(self, query: str, limit: int = 20) -> list[int]:
-        terms = _tokenize_bm25(query, drop_stopwords=True)
-        if not terms:
+        terms = _tokenize_bm25(query, drop_stopwords=True, include_folded=True)
+        # Deduplicate while preserving order so CJK bigrams & primary words come first
+        seen: set[str] = set()
+        unique_terms: list[str] = []
+        for t in terms:
+            clean = t.replace('"', "").strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                unique_terms.append(clean)
+        if not unique_terms:
             return []
-        fts_query = " OR ".join(f'"{t}"' for t in terms[:16])
-        rows = self._conn.execute(
-            "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?",
-            (fts_query, limit),
-        ).fetchall()
+        fts_query = " OR ".join(f'"{t}"' for t in unique_terms[:24])
+        try:
+            rows = self._conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?",
+                (fts_query, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
         return [int(r[0]) for r in rows]
 
     def _dense_ranks(self, query: str, limit: int = 20) -> list[int]:

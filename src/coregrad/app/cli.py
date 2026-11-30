@@ -1,12 +1,16 @@
-"""Interactive local Markdown research CLI powered by coregrad + Hybrid EmbeddingGemma 2/BM25."""
+"""Interactive multilingual local Markdown research CLI powered by coregrad-Byte + Hybrid EmbeddingGemma 2/BM25."""
 
 from __future__ import annotations
 
+import importlib.util
+import json
 from pathlib import Path
 
 import torch
 
-from coregrad.model import CoreGradLM, ModelConfig
+from coregrad.app.demo import MULTILINGUAL_DEMO_QUESTIONS, build_multilingual_demo_library
+from coregrad.config import load_local_paths
+from coregrad.model import CoreGradByteLM, CoreGradLM, load_checkpoint_model_and_tokenizer
 from coregrad.model.memory_bridge import (
     CoreGradMemoryBridge,
     LatentQueryHead,
@@ -14,13 +18,104 @@ from coregrad.model.memory_bridge import (
     encode_kv_passage,
     forward_with_kv_bank,
 )
-from coregrad.tokenizer import CoreGradTokenizer
+from coregrad.tokenizer import ByteTokenizer, CoreGradTokenizer
 from coregrad.tools import EmbeddingGemma2Embedder, HybridMarkdownIndex, SearchHit, ToolExecutor
-from coregrad.tools.rollout import run_agent_rollout
+from coregrad.tools.dsl import safe_dsl
+from coregrad.tools.rollout import RolloutTrace, run_agent_rollout
+
+_DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (
+    "coregrad_75m_byte_9lang_stage2_polish/latest.pt",
+    "coregrad_75m_byte_9lang_stage2_interleaved/latest.pt",
+    "coregrad_32m_gru_3.5b_polish/latest.pt",
+    "coregrad_125m_grpo_v2/latest.pt",
+)
+
+
+def has_embeddinggemma2_runtime() -> bool:
+    """Return True if sentence_transformers is installed for EmbeddingGemma 2."""
+    return importlib.util.find_spec("sentence_transformers") is not None
+
+
+def resolve_default_checkpoint(runs_dir: Path | None = None) -> Path:
+    """Locate the highest-priority local coregrad checkpoint automatically."""
+    root = runs_dir or load_local_paths().runs_dir
+    for rel in _DEFAULT_CHECKPOINT_CANDIDATES:
+        cand = root / rel
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(
+        f"No default checkpoint found under {root}. Pass --checkpoint <path> or train/download coregrad-75m-byte v1.0."
+    )
+
+
+def _open_hybrid_index(
+    index_dir: Path | None,
+    *,
+    use_embeddinggemma2: bool | None = None,
+    mrl_dim: int = 256,
+) -> HybridMarkdownIndex | None:
+    """Open an existing HybridMarkdownIndex, auto-attaching EmbeddingGemma 2 when vectors are present."""
+    if index_dir is None or not index_dir.exists():
+        return None
+    probe = HybridMarkdownIndex(index_dir, embedder=None)
+    meta = probe.load_meta()
+    idx_has_vecs = probe.has_vectors
+    idx_dim = probe.vector_dim or (int(meta["mrl_dim"]) if isinstance(meta.get("mrl_dim"), int) else mrl_dim)
+    probe.close()
+
+    want_dense = idx_has_vecs if use_embeddinggemma2 is None else (use_embeddinggemma2 and idx_has_vecs)
+    embedder: EmbeddingGemma2Embedder | None = None
+    if want_dense:
+        if has_embeddinggemma2_runtime():
+            embedder = EmbeddingGemma2Embedder(mrl_dim=idx_dim)
+        else:
+            print(
+                "[note] Index contains dense vectors, but 'sentence-transformers' is not installed "
+                "(run `uv sync --extra dev --extra retrieval`). Falling back to script-aware BM25."
+            )
+    return HybridMarkdownIndex(index_dir, embedder=embedder)
+
+
+def ensure_multilingual_demo_index(
+    *,
+    use_embeddinggemma2: bool = True,
+    mrl_dim: int = 256,
+    rebuild: bool = False,
+) -> tuple[Path, Path]:
+    """Build and index the 9-language / 6-script public-domain demo library if needed."""
+    paths = load_local_paths()
+    demo_dir = paths.data_dir / "demo_multilingual"
+    index_dir = paths.data_dir / "index" / "demo_multilingual"
+    if rebuild or not demo_dir.exists() or not any(demo_dir.glob("*.md")):
+        build_multilingual_demo_library(demo_dir)
+
+    want_dense = use_embeddinggemma2 and has_embeddinggemma2_runtime()
+    need_index = rebuild or not (index_dir / "index.sqlite").exists()
+    if not need_index and want_dense and not (index_dir / "embeddings.npy").exists():
+        need_index = True
+    if need_index:
+        print(
+            f"[demo] Indexing 9-language public demo library -> {index_dir} "
+            f"(EmbeddingGemma 2={'ON' if want_dense else 'OFF'}) ...",
+            flush=True,
+        )
+        stats = build_markdown_index(
+            demo_dir,
+            index_dir,
+            use_embeddinggemma2=want_dense,
+            mrl_dim=mrl_dim,
+            chunk_chars=1000,
+            english_only=False,
+        )
+        print(
+            f"[demo] Ready: {stats['docs']} docs, {stats['chunks']} chunks, vectors={bool(stats['has_vectors'])}.",
+            flush=True,
+        )
+    return demo_dir, index_dir
 
 
 class _LatentKVSession:
-    """Opt-in Phase 4B runtime: optional LatentQueryHead retrieval + cached GQA KV-bank injection."""
+    """Opt-in Phase 4B runtime: optional LatentQueryHead retrieval + cached GQA KV-bank injection (CoreGradLM)."""
 
     def __init__(
         self,
@@ -146,44 +241,72 @@ def build_markdown_index(
     return stats
 
 
+def _print_sources(index: HybridMarkdownIndex | None, doc_ids: list[str] | set[str]) -> None:
+    if index is None:
+        print("[sources] No document index mounted.")
+        return
+    ids = sorted(set(doc_ids))
+    if not ids:
+        print("[sources] No documents were retrieved or cited on the last turn.")
+        return
+    for did in ids:
+        doc = index.read(did, start=0, length=500)
+        if "error" in doc:
+            print(f"  [{did}] {doc['error']}")
+        else:
+            snippet = str(doc["text"]).replace("\n", " ").strip()
+            print(f"  [{did}] {doc['title']}: {snippet[:360]}")
+
+
+def _load_model_universal(
+    checkpoint_path: Path,
+    tokenizer_path: Path | None,
+    device: torch.device,
+) -> tuple[CoreGradLM | CoreGradByteLM, CoreGradTokenizer | ByteTokenizer]:
+    model, tokenizer, _ = load_checkpoint_model_and_tokenizer(
+        checkpoint_path,
+        device=device,
+        tokenizer_path=tokenizer_path,
+    )
+    model.eval()
+    return model, tokenizer
+
+
 def run_single_query(
     checkpoint_path: Path,
-    tokenizer_path: Path,
+    tokenizer_path: Path | None,
     question: str,
     index_dir: Path | None = None,
     *,
-    use_embeddinggemma2: bool = False,
+    use_embeddinggemma2: bool | None = None,
     mrl_dim: int = 256,
     temperature: float = 0.0,
     use_kv_cache: bool = False,
     query_head_path: Path | None = None,
     kv_top_k: int = 4,
-) -> None:
+    show_sources: bool = False,
+) -> RolloutTrace | None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = CoreGradTokenizer.from_file(tokenizer_path)
-    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
-    model.eval()
-
-    index: HybridMarkdownIndex | None = None
-    if index_dir is not None and index_dir.exists():
-        embedder = EmbeddingGemma2Embedder(mrl_dim=mrl_dim) if use_embeddinggemma2 else None
-        index = HybridMarkdownIndex(index_dir, embedder=embedder)
+    model, tokenizer = _load_model_universal(checkpoint_path, tokenizer_path, device)
+    index = _open_hybrid_index(index_dir, use_embeddinggemma2=use_embeddinggemma2, mrl_dim=mrl_dim)
 
     try:
         if use_kv_cache and index is not None:
-            session = _LatentKVSession(
-                model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k
-            )
-            answer, docs, mode = session.answer(question)
-            print(f"Question : {question}")
-            print(f"Mode     : kv-cache ({mode}, k={kv_top_k})")
-            print(f"Answer   : {answer}")
-            if docs:
-                print(f"KV Docs  : {', '.join(docs)}")
-            return
+            if isinstance(model, CoreGradByteLM) or isinstance(tokenizer, ByteTokenizer):
+                print("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
+            else:
+                session = _LatentKVSession(
+                    model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k
+                )
+                answer, docs, mode = session.answer(question)
+                print(f"Question : {question}")
+                print(f"Mode     : kv-cache ({mode}, k={kv_top_k})")
+                print(f"Answer   : {answer}")
+                if docs:
+                    print(f"KV Docs  : {', '.join(docs)}")
+                return None
 
+        max_new = 220 if isinstance(model, CoreGradByteLM) else 160
         trace = run_agent_rollout(
             model,
             tokenizer,
@@ -191,6 +314,7 @@ def run_single_query(
             ToolExecutor(index),
             device,
             max_tool_turns=4,
+            max_new_tokens_per_turn=max_new,
             temperature=temperature,
         )
         print(f"Question : {question}")
@@ -199,43 +323,89 @@ def run_single_query(
         print(f"Answer   : {trace.final_answer}")
         if trace.cited_doc_ids:
             print(f"Citations: {', '.join(sorted(set(trace.cited_doc_ids)))}")
+        if show_sources and index is not None:
+            _print_sources(index, trace.cited_doc_ids or trace.retrieved_doc_ids)
+        return trace
     finally:
         if index is not None:
             index.close()
 
 
+def _print_help() -> None:
+    print(
+        "Commands:\n"
+        "  /docs [filter]   List documents in the mounted Markdown index\n"
+        "  /search <query>  Run hybrid EmbeddingGemma 2 + script-BM25 search directly\n"
+        "  /sources         Inspect retrieved/cited passages from the last answer\n"
+        "  /trace           Toggle showing tool call traces\n"
+        "  /calc <expr>     Run a coregrad-DSL expression directly in the sandbox\n"
+        "  /examples        Show sample multilingual queries\n"
+        "  /help            Show this help message\n"
+        "  /quit            Exit the session (or 'exit', ':q')"
+    )
+
+
+def _print_examples(demo_dir: Path | None = None) -> None:
+    questions: list[dict[str, str]] = list(MULTILINGUAL_DEMO_QUESTIONS)
+    if demo_dir is not None and (demo_dir / "_demo_questions.json").exists():
+        try:
+            loaded = json.loads((demo_dir / "_demo_questions.json").read_text(encoding="utf-8"))
+            if isinstance(loaded, list) and loaded:
+                questions = loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+    print("Sample queries:")
+    for item in questions[:9]:
+        lang = item.get("lang", item.get("title", "ex"))
+        print(f"  [{lang:4s}] {item['question']}")
+
+
 def run_interactive_chat(
     checkpoint_path: Path,
-    tokenizer_path: Path,
+    tokenizer_path: Path | None,
     index_dir: Path | None = None,
     *,
-    use_embeddinggemma2: bool = False,
+    use_embeddinggemma2: bool | None = None,
     mrl_dim: int = 256,
     temperature: float = 0.0,
     use_kv_cache: bool = False,
     query_head_path: Path | None = None,
     kv_top_k: int = 4,
+    demo_dir: Path | None = None,
 ) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = CoreGradTokenizer.from_file(tokenizer_path)
-    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
-    model.eval()
-
-    index: HybridMarkdownIndex | None = None
-    if index_dir is not None and index_dir.exists():
-        embedder = EmbeddingGemma2Embedder(mrl_dim=mrl_dim) if use_embeddinggemma2 else None
-        index = HybridMarkdownIndex(index_dir, embedder=embedder)
+    model, tokenizer = _load_model_universal(checkpoint_path, tokenizer_path, device)
+    index = _open_hybrid_index(index_dir, use_embeddinggemma2=use_embeddinggemma2, mrl_dim=mrl_dim)
 
     executor = ToolExecutor(index)
-    kv_session = (
-        _LatentKVSession(model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k)
-        if (use_kv_cache and index is not None)
-        else None
-    )
+    kv_session: _LatentKVSession | None = None
+    if use_kv_cache and index is not None:
+        if isinstance(model, CoreGradByteLM) or isinstance(tokenizer, ByteTokenizer):
+            print("[note] --kv-cache is only supported on dense CoreGradLM checkpoints; using 4-tool hybrid mode.")
+        else:
+            kv_session = _LatentKVSession(
+                model, tokenizer, index, device, query_head_path=query_head_path, top_k=kv_top_k
+            )
+
+    is_byte = isinstance(model, CoreGradByteLM)
+    ret_tag = "none"
+    if index is not None:
+        vec_tag = f"EmbeddingGemma2({index.vector_dim}d)+BM25" if (index.embedder is not None and index.has_vectors) else "script-BM25"
+        n_docs = len(index.list_docs(limit=10000))
+        ret_tag = f"{vec_tag}, {n_docs} docs"
     mode_tag = f"kv-cache(k={kv_top_k})" if kv_session is not None else "4-tool"
-    print(f"coregrad research CLI ready ({model.cfg.name} on {device}, mode={mode_tag}). Type 'exit' to quit.")
+    print(
+        f"coregrad research CLI ready | {model.cfg.name} ({model.num_parameters()/1e6:.1f}M, "
+        f"{'UTF-8 Byte' if is_byte else 'BPE'}) on {device} | mode={mode_tag} | index={ret_tag}"
+    )
+    print("Type a question in any supported language, or /help for commands (/examples, /docs, /sources, /calc, /quit).")
+    if demo_dir is not None:
+        _print_examples(demo_dir)
+
+    show_trace = True
+    last_trace: RolloutTrace | None = None
+    max_new = 220 if is_byte else 160
+
     try:
         while True:
             try:
@@ -243,13 +413,66 @@ def run_interactive_chat(
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
-            if not question or question.lower() in {"exit", "quit", ":q"}:
+            if not question:
+                continue
+            low = question.lower()
+            if low in {"exit", "quit", ":q", "/quit", "/exit"}:
                 break
+            if low == "/help":
+                _print_help()
+                continue
+            if low == "/trace":
+                show_trace = not show_trace
+                print(f"[trace] {'ON' if show_trace else 'OFF'}")
+                continue
+            if low == "/examples":
+                _print_examples(demo_dir)
+                continue
+            if low == "/sources":
+                if last_trace is None:
+                    print("[sources] Ask a question first.")
+                else:
+                    _print_sources(index, last_trace.cited_doc_ids or last_trace.retrieved_doc_ids)
+                continue
+            if low.startswith("/docs"):
+                if index is None:
+                    print("[docs] No index mounted.")
+                else:
+                    flt = question[5:].strip()
+                    docs = index.list_docs(filter_text=flt, limit=30)
+                    if not docs:
+                        print("[docs] No matching documents.")
+                    else:
+                        for d in docs:
+                            print(f"  {d['doc_id']}  {d['title']}")
+                continue
+            if low.startswith("/search "):
+                if index is None:
+                    print("[search] No index mounted.")
+                else:
+                    q = question[8:].strip()
+                    hits = index.search(q, k=3)
+                    if not hits:
+                        print("[search] No hits.")
+                    else:
+                        for h in hits:
+                            snip = h.text.replace("\n", " ").strip()[:240]
+                            print(f"  [{h.doc_id}] ({h.score:.4f}) {h.title}: {snip}")
+                continue
+            if low.startswith("/calc "):
+                expr = question[6:].strip()
+                try:
+                    print(f"[dsl] {safe_dsl(expr)}")
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[dsl error] {exc}")
+                continue
+
             if kv_session is not None:
                 answer, docs, mode = kv_session.answer(question)
                 print(f"[kv-cache:{mode}] docs={docs}")
                 print(f"coregrad> {answer}")
                 continue
+
             trace = run_agent_rollout(
                 model,
                 tokenizer,
@@ -257,13 +480,15 @@ def run_interactive_chat(
                 executor,
                 device,
                 max_tool_turns=4,
+                max_new_tokens_per_turn=max_new,
                 temperature=temperature,
             )
-            if trace.tool_calls_raw:
+            last_trace = trace
+            if show_trace and trace.tool_calls_raw:
                 print(f"[tools] {trace.tool_calls_raw}")
             print(f"coregrad> {trace.final_answer}")
             if trace.cited_doc_ids:
-                print(f"[citations] {', '.join(sorted(set(trace.cited_doc_ids)))}")
+                print(f"[citations] {', '.join(sorted(set(trace.cited_doc_ids)))}  (type /sources to inspect)")
     finally:
         if index is not None:
             index.close()

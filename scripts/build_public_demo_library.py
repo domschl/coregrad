@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
+from coregrad.app.demo import build_multilingual_demo_library
 from coregrad.config import load_local_paths
 
 
@@ -24,12 +25,23 @@ def _slugify(title: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Export held-out public SQuAD v2 articles as Markdown.")
+    parser = argparse.ArgumentParser(description="Export public Markdown demo library (multilingual or SQuAD v2).")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--max-articles", type=int, default=35)
+    parser.add_argument(
+        "--multilingual",
+        action="store_true",
+        help="Build the self-contained 9-language / 6-script public-domain demo library (no HF cache required)",
+    )
     args = parser.parse_args()
 
     paths = load_local_paths()
+    if args.multilingual:
+        out_dir = args.out_dir or (paths.data_dir / "demo_multilingual")
+        build_multilingual_demo_library(out_dir)
+        print(f"Exported 9-language / 6-script public-domain Markdown demo library -> {out_dir}")
+        return 0
+
     if paths.hf_cache_dir is None:
         raise SystemExit("hf_cache_dir not configured.")
 
