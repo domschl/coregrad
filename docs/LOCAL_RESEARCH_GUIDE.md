@@ -13,25 +13,11 @@ Because `coregrad` is designed as a **cognitive core**, its weights do **not** n
 
 ---
 
-## 2. Handling Multilingual Libraries (Important for English-Only Cores)
+## 2. Handling Multilingual Libraries
 
-There is an important asymmetry between the **retriever** and the **cognitive core generator**:
-
-- **Retriever (`google/embeddinggemma-2`):** Supports **100+ languages natively**, so cross-lingual semantic retrieval works out of the box.
-- **Generator (`coregrad-125m` v1/v2):** Pretrained and SFT-tuned **English-only** (16,384-token English+code BPE). If `search()` returns a raw German, French, or Spanish passage, an English-only 125M core will fragment the tokens (~2× longer) and struggle to synthesize accurate answers.
-
-### Recommended Strategies for Mixed-Language Libraries
-1. **English full texts + English summaries of non-English works (Recommended):**
-   Index your mixed-language full-text directory with `--english-only` (which uses a fast stopword-density filter to skip non-English full texts) **alongside** a directory of English summaries covering your non-English books and articles:
-   ```bash
-   uv run python scripts/research_cli.py index \
-     /path/to/MarkdownBooks /path/to/EnglishSummaries \
-     --out data/index/my_library \
-     --english-only \
-     --use-embeddinggemma2 --mrl-dim 256
-   ```
-2. **Pure English libraries:** Omit `--english-only` if your library is already English.
-3. **Future multilingual cores:** If you want native multi-language reading without English summaries, train a bilingual/multilingual tokenizer and pretraining mix (e.g., adding `HuggingFaceFW/fineweb-2`) — keeping in mind the capacity tradeoff at ~125M parameters.
+- **Flagship `coregrad-75m-byte v1.0` (Recommended):** Natively supports **9 languages across 6 scripts** (`EN, DE, FR, LA, GRC, AR, SA, BO, ZH`) directly on raw UTF-8 with an **`8,192 B` context window**, pairing seamlessly with `google/embeddinggemma-2` (100+ languages). **Do not** pass `--english-only` when indexing multilingual libraries for `coregrad-75m-byte` — and always enable `--use-embeddinggemma2` for non-spaced scripts (`zh`, `bo`, `sa`) so semantic vectors complement lexical BM25.
+- **Want to adapt to a private corpus or a 10th language?** Because `coregrad-Byte` has no fixed BPE vocabulary, you can either query any library immediately via zero-training RAG (default), or run an optional local continual adaptation pass (see [`docs/ARCHITECTURE.md §4`](ARCHITECTURE.md#4-bring-your-own-languages-guide-training-on-a-custom-base-language-set) and Stage 3.3 in [`plan/project_plan.md`](../plan/project_plan.md)).
+- **Legacy English-only BPE checkpoints (`coregrad-125m` / `coregrad-32m-gru`):** If using an older English-only `16k` BPE checkpoint on a mixed-language library, pass `--english-only` alongside an English-summaries directory so non-English full texts are filtered out at index time.
 
 ---
 
@@ -71,7 +57,7 @@ uv run python scripts/research_cli.py index /path/to/markdown_dir --out data/ind
 ### Interactive Research Session
 ```bash
 uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_125m_grpo_v2/latest.pt \
+  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
   --index data/index/my_library \
   --use-embeddinggemma2 --mrl-dim 256
 ```
@@ -79,7 +65,7 @@ uv run python scripts/research_cli.py chat \
 ### Single Non-Interactive Query
 ```bash
 uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_125m_grpo_v2/latest.pt \
+  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
   --index data/index/my_library \
   --use-embeddinggemma2 --mrl-dim 256 \
   --ask "What are the main causes discussed across the indexed articles?"
@@ -101,7 +87,7 @@ uv run python scripts/research_cli.py index data/demo_library \
 
 # 3. Query interactively or via --ask
 uv run python scripts/research_cli.py chat \
-  --checkpoint runs/coregrad_125m_grpo_v2/latest.pt \
+  --checkpoint runs/coregrad_75m_byte_9lang_stage2_polish/latest.pt \
   --index data/index/demo_hybrid --use-embeddinggemma2 --mrl-dim 256
 ```
 
