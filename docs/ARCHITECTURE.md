@@ -8,27 +8,9 @@ Every layer in the diagram links directly to its PyTorch implementation, the [St
 
 ## 1. End-to-End Model Structure (`coregrad-75m-hnet-v2-conv`)
 
-**Config:** [`configs/model_75m_hnet_v2_conv.yaml`](../configs/model_75m_hnet_v2_conv.yaml) · **Code:** [`src/coregrad/model/hnet.py`](../src/coregrad/model/hnet.py) · **Tokenizer:** [`src/coregrad/tokenizer/byte_tok.py`](../src/coregrad/tokenizer/byte_tok.py)
+**Config:** [`configs/model_75m_hnet_v2_conv.yaml`](../configs/model_75m_hnet_v2_conv.yaml) · **Code:** [`src/coregrad/model/hnet.py`](../src/coregrad/model/hnet.py) · **Tokenizer:** [`src/coregrad/tokenizer/byte_tok.py`](../src/coregrad/tokenizer/byte_tok.py) · **Vector Diagram:** [`coregrad_byte_architecture.svg`](assets/coregrad_byte_architecture.svg)
 
-```mermaid
-flowchart TD
-    IN["Raw UTF-8 Bytes (0..255) + 32 Special Protocol Tokens (256..287)<br/>Vocab V = 288 | Sequence Length L = 4,096 B (pretrain) / 8,192 B (Stage 2 & inference)"]
-    EMB["Tied Byte Embedding<br/>(288 x 896 = 0.26M params — only 0.35% of model!)"]
-    CONV["Residual-Init Causal Depthwise Conv1d (k = 4)<br/>Natively fuses 2-4 byte UTF-8 multi-byte codepoints (GRC, AR, SA, BO, ZH)"]
-    ENC["Local Byte Encoder: 2x LocalByteBlock (W = 256 FlexAttention)<br/>d = 896 | GQA 14Q / 7KV | QK-Norm | RoPE | SwiGLU (d_ff = 2,304)"]
-    ROUTER["H-Net Cosine-Similarity Boundary Router + Entropy-Adaptive Loss<br/>p_t = 0.5 * (1 - cos(q_t, k_{t-1})) | b_t = 1[p_t >= 0.5]<br/>Pretrain replay: target_bits = 5.8 bits/chunk | Masked SFT: target_R = 4.5"]
-    DOWN["Dynamic Downsampler (chunk_bucket = 64 for torch.compile)<br/>Packs L bytes -> M variable-length chunks (M ~ L / 4.5)"]
-    CORE["Global Cognitive Core: 4x3 Shared Outer-GRU Depth-RNN (12 eff. layers)<br/>Full Causal Flash SDPA at chunk resolution | Prelude re-injection + GRU gate"]
-    UP["Parallel O(log M) Causal EMA Scan + STE Confidence Upsampler<br/>Broadcasts chunk states back to L bytes with exact boundary gradients"]
-    SKIP["Residual Skip Fusion<br/>h_dec_in = x_enc + upsampled_core"]
-    DEC["Local Byte Decoder: 2x LocalByteBlock (W = 256 FlexAttention)<br/>Autoregressive byte-level reconstruction with zero phase aliasing"]
-    HEAD["Final RMSNorm + Tied 288-Way LM Head<br/>Exact tokenizer-agnostic loss: BPB = CE / ln(2)<br/>Inference: UTF-8 valid next-byte state-machine mask"]
-
-    IN --> EMB --> CONV --> ENC
-    ENC --> ROUTER --> DOWN --> CORE --> UP --> SKIP
-    ENC -- "Byte-level residual skip (x_enc)" --> SKIP
-    SKIP --> DEC --> HEAD
-```
+![coregrad-Byte Architecture — coregrad-75m-hnet-v2-conv (v1.0)](assets/coregrad_byte_architecture.svg)
 
 ### Exact Tensor Shapes & Parameter Budget (`L = 8,192 B`, `d = 896`)
 
