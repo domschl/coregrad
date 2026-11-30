@@ -229,12 +229,13 @@ def build_markdown_index(
     mrl_dim: int = 256,
     chunk_chars: int = 1000,
     english_only: bool = False,
+    clean_html: bool = True,
 ) -> dict[str, int]:
     embedder = EmbeddingGemma2Embedder(mrl_dim=mrl_dim) if use_embeddinggemma2 else None
     index = HybridMarkdownIndex(index_dir, embedder=embedder)
     try:
         stats = index.index_markdown_directory(
-            markdown_dirs, chunk_chars=chunk_chars, english_only=english_only
+            markdown_dirs, chunk_chars=chunk_chars, english_only=english_only, clean_html=clean_html
         )
     finally:
         index.close()

@@ -103,13 +103,44 @@ uv run python scripts/build_public_demo_library.py --multilingual  # 9-language 
 
 ---
 
-## 6. Bridging an External Pre-Built Vector Database
+## 6. Optional Continual Adaptation on a Private Markdown Corpus (`add-corpus → train-corpus → eval-corpus`)
+
+By default, zero-training RAG (Sections 3–5) leaves model weights untouched. If you have a large private Markdown library (even with inline HTML styling like `<span>`, `<div>`, `<p>`, `<style>`, or `<svg>` from EPUB/Calibre exports) and want a **locally adapted core** that deeply absorbs your library's terminology, writing style, and multilingual vocabulary **without forgetting the 9 anchor languages or tool-calling**:
+
+```bash
+# 1. Clean HTML styling, deduplicate, split 95/5 (train/val), pack UTF-8 byte shards,
+#    zero-copy link the 12 public anchor shards, and generate grounded RAG SFT traces:
+uv run python scripts/research_cli.py add-corpus /path/to/my_markdown_books \
+  --name my_books --val-fraction 0.05 --max-qa 8000
+
+# 2. Run zero-forgetting interleaved continual adaptation off coregrad-75m-byte v1.0
+#    (50% private + 50% 12-domain anchor replay + 30% SFT at L=8,192 B, low LR;
+#     or pass --mode plateau to continue flat WSD pretraining off ckpt_8.0GB.pt):
+uv run python scripts/research_cli.py train-corpus --name my_books --total-bytes 600000000
+
+# 3. Verify private held-out BPB improvement AND 12-domain anchor retention:
+uv run python scripts/research_cli.py eval-corpus --name my_books \
+  --checkpoint runs/coregrad_75m_byte_my_books_adapt/latest.pt
+
+# 4. Index (HTML-cleaned automatically!) and chat with your locally adapted core:
+uv run python scripts/research_cli.py index /path/to/my_markdown_books \
+  --out data/index/my_books --use-embeddinggemma2 --mrl-dim 256
+uv run python scripts/research_cli.py chat \
+  --checkpoint runs/coregrad_75m_byte_my_books_adapt/latest.pt \
+  --index data/index/my_books
+```
+
+All outputs live under gitignored `data/private/<name>/`, `data/index/<name>/`, and `runs/` — keeping your public `coregrad-75m-byte v1.0` checkpoint and git repository 100% clean.
+
+---
+
+## 7. Bridging an External Pre-Built Vector Database
 
 If you already maintain an external vector database or personal wiki engine (for example, a system indexing long 3,000-character book chunks), you do **not** need to duplicate your index. Implement `coregrad`'s 3-method [`Retriever`](../src/coregrad/tools/retriever.py) protocol (`search`, `read`, `list_docs`) and use `extract_peak_excerpt(chunk_text, query, max_chars=900)` to trim long external chunks around the highest-relevance span before returning them to `coregrad`'s 2,048-token context window.
 
 ---
 
-## 7. Privacy Guarantee
+## 8. Privacy Guarantee
 
 - All indexes under `data/index/` and local configs (`configs/sources.local.yaml`) are **gitignored** and verified by `scripts/check_hygiene.py`.
 - Pointing `research_cli.py` at private Markdown folders never modifies model weights, keeping your `coregrad` checkpoints 100% open and shareable.

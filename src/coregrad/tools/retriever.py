@@ -14,6 +14,8 @@ from typing import Protocol
 
 import numpy as np
 
+from coregrad.data.markdown_clean import clean_markdown_html
+
 # Script-aware Unicode tokenization: Latin/Greek/Arabic/Cyrillic/Indic words + Tibetan syllables + CJK n-grams.
 _CJK_RUN_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]+")
 _TIBETAN_RUN_RE = re.compile(r"[\u0F00-\u0FFF]+")
@@ -454,6 +456,7 @@ class HybridMarkdownIndex:
         chunk_chars: int = 1000,
         overlap_chars: int = 150,
         english_only: bool = False,
+        clean_html: bool = True,
     ) -> dict[str, int]:
         roots = [root_dir] if isinstance(root_dir, Path) else list(root_dir)
         docs: list[Document] = []
@@ -462,7 +465,8 @@ class HybridMarkdownIndex:
         for rdir in roots:
             files = sorted(p for p in rdir.rglob("*.md") if p.is_file())
             for path in files:
-                text = path.read_text(encoding="utf-8", errors="ignore").strip()
+                raw_text = path.read_text(encoding="utf-8", errors="ignore").strip()
+                text = clean_markdown_html(raw_text) if clean_html else raw_text
                 if not text:
                     continue
                 if english_only and not is_likely_english(text):
