@@ -232,7 +232,7 @@ def build_markdown_index(
     english_only: bool = False,
     clean_html: bool = True,
 ) -> dict[str, int]:
-    embedder = EmbeddingGemma2Embedder(mrl_dim=mrl_dim) if use_embeddinggemma2 else None
+    embedder = EmbeddingGemma2Embedder(mrl_dim=mrl_dim, compile_model=True) if use_embeddinggemma2 else None
     index = HybridMarkdownIndex(index_dir, embedder=embedder)
     try:
         stats = index.index_markdown_directory(

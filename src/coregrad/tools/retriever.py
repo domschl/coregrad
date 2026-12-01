@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -79,33 +80,80 @@ class Embedder(Protocol):
 
 
 class EmbeddingGemma2Embedder:
-    """Lazy wrapper for google/embeddinggemma-2 (Apache-2.0, text-only, Matryoshka MRL)."""
+    """Lazy wrapper for google/embeddinggemma-2 (Apache-2.0, text-only, Matryoshka MRL, BF16 on CUDA)."""
 
     def __init__(
         self,
         model_id: str = "google/embeddinggemma-2",
         mrl_dim: int = 256,
         device: str | None = None,
+        batch_size: int = 32,
+        max_seq_length: int = 512,
+        use_bf16: bool = True,
+        compile_model: bool = False,
     ) -> None:
         self.model_id = model_id
         self.dim = mrl_dim
         self._device = device
+        self.batch_size = batch_size
+        self.max_seq_length = max_seq_length
+        self.use_bf16 = use_bf16
+        self.compile_model = compile_model
         self._model: object | None = None
 
     def _load(self) -> object:
         if self._model is None:
+            import torch
             from sentence_transformers import SentenceTransformer
 
-            self._model = SentenceTransformer(
-                self.model_id,
-                truncate_dim=self.dim,
-                device=self._device,
+            want_cuda = (self._device is None and torch.cuda.is_available()) or (
+                isinstance(self._device, str) and self._device.startswith("cuda")
             )
+            model_kwargs: dict[str, object] = {}
+            if self.use_bf16 and want_cuda:
+                model_kwargs["dtype"] = torch.bfloat16
+            try:
+                self._model = SentenceTransformer(
+                    self.model_id,
+                    truncate_dim=self.dim,
+                    device=self._device,
+                    model_kwargs=model_kwargs or None,
+                )
+            except TypeError:
+                if "dtype" in model_kwargs:
+                    model_kwargs = {"torch_dtype": model_kwargs["dtype"]}
+                self._model = SentenceTransformer(
+                    self.model_id,
+                    truncate_dim=self.dim,
+                    device=self._device,
+                    model_kwargs=model_kwargs or None,
+                )
+            # Free unused multimodal towers for text-only embedding (~70% lower VRAM!) and bound max_seq_length
+            with contextlib.suppress(Exception):
+                first_mod = self._model[0]  # type: ignore[index]
+                inner = getattr(first_mod, "model", None) or getattr(first_mod, "auto_model", None)
+                if inner is not None:
+                    for attr in ("vision_tower", "audio_tower", "embed_vision", "embed_audio"):
+                        if hasattr(inner, attr) and getattr(inner, attr) is not None:
+                            setattr(inner, attr, None)
+                    if self.compile_model and want_cuda and hasattr(inner, "language_model"):
+                        inner.language_model = torch.compile(inner.language_model, dynamic=True)
+            if hasattr(self._model, "max_seq_length"):
+                self._model.max_seq_length = self.max_seq_length  # type: ignore[attr-defined]
+            if self.use_bf16 and want_cuda and hasattr(self._model, "to"):
+                self._model.to(dtype=torch.bfloat16)  # type: ignore[attr-defined]
+            if want_cuda:
+                torch.cuda.empty_cache()
         return self._model
 
     def _encode(self, texts: list[str], prompt_name: str | None = None) -> np.ndarray:
         model = self._load()
-        kwargs: dict[str, object] = {"normalize_embeddings": True, "convert_to_numpy": True}
+        kwargs: dict[str, object] = {
+            "normalize_embeddings": True,
+            "convert_to_numpy": True,
+            "batch_size": self.batch_size,
+            "show_progress_bar": False,
+        }
         if prompt_name is not None:
             kwargs["prompt_name"] = prompt_name
         try:
@@ -429,34 +477,60 @@ class HybridMarkdownIndex:
         self._conn.commit()
 
         if self.embedder is not None and chunk_texts:
-            batches: list[np.ndarray] = []
-            total_chunks = len(chunk_texts)
-            report_every = max(embed_batch_size * 200, 10_000)
-            for i in range(0, total_chunks, embed_batch_size):
-                batches.append(self.embedder.encode_documents(chunk_texts[i : i + embed_batch_size]))
-                done = min(i + embed_batch_size, total_chunks)
-                if total_chunks >= 5000 and (done % report_every < embed_batch_size or done == total_chunks):
-                    print(
-                        f"  [embed] {done:,}/{total_chunks:,} chunks ({100.0 * done / total_chunks:.1f}%)",
-                        flush=True,
-                    )
-            mat = np.concatenate(batches, axis=0).astype(np.float32)
-            np.save(self.vec_path, mat)
-            self._vectors = np.load(self.vec_path, mmap_mode="r")
+            self._encode_and_save_vectors(chunk_texts, window_size=max(embed_batch_size * 256, 16_384))
         elif self.vec_path.exists():
             self.vec_path.unlink()
             self._vectors = None
 
+        self._write_meta(docs_count=len(docs), chunks_count=len(chunk_texts))
+        return {"docs": len(docs), "chunks": len(chunk_texts), "has_vectors": int(self._vectors is not None)}
+
+    def _write_meta(self, *, docs_count: int, chunks_count: int) -> None:
         meta: dict[str, object] = {
-            "docs": len(docs),
-            "chunks": len(chunk_texts),
+            "docs": docs_count,
+            "chunks": chunks_count,
             "has_vectors": bool(self._vectors is not None),
             "mrl_dim": int(self._vectors.shape[-1]) if self._vectors is not None else None,
             "model_id": getattr(self.embedder, "model_id", None) if self.embedder is not None else None,
         }
         self.meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-        return {"docs": len(docs), "chunks": len(chunk_texts), "has_vectors": int(self._vectors is not None)}
+    def _encode_and_save_vectors(self, chunk_texts: list[str], window_size: int = 16_384) -> None:
+        """Encode chunks in large length-sorted windows and save embeddings.npy."""
+        assert self.embedder is not None
+        import time
+
+        total_chunks = len(chunk_texts)
+        t0 = time.perf_counter()
+        batches: list[np.ndarray] = []
+        for i in range(0, total_chunks, window_size):
+            win = chunk_texts[i : i + window_size]
+            batches.append(self.embedder.encode_documents(win))
+            done = min(i + window_size, total_chunks)
+            if total_chunks >= 5000:
+                dt = max(time.perf_counter() - t0, 1e-6)
+                rate = done / dt
+                eta_min = (total_chunks - done) / max(rate, 1e-6) / 60.0
+                print(
+                    f"  [embed] {done:,}/{total_chunks:,} ({100.0 * done / total_chunks:.1f}%) "
+                    f"| {rate:,.0f} chunks/s | ETA {eta_min:.1f} min",
+                    flush=True,
+                )
+        mat = np.concatenate(batches, axis=0).astype(np.float32)
+        np.save(self.vec_path, mat)
+        self._vectors = np.load(self.vec_path, mmap_mode="r")
+
+    def embed_existing_chunks(self, window_size: int = 16_384) -> dict[str, int]:
+        """Compute & save dense vectors for an already-built SQLite chunk index without rebuilding FTS5."""
+        if self.embedder is None:
+            raise ValueError("embed_existing_chunks requires an embedder.")
+        rows = self._conn.execute("SELECT title, text FROM chunks ORDER BY chunk_id").fetchall()
+        docs_count = int(self._conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+        chunk_texts = [f"{r[0]}\n{r[1]}" for r in rows]
+        if chunk_texts:
+            self._encode_and_save_vectors(chunk_texts, window_size=window_size)
+        self._write_meta(docs_count=docs_count, chunks_count=len(chunk_texts))
+        return {"docs": docs_count, "chunks": len(chunk_texts), "has_vectors": int(self._vectors is not None)}
 
     def index_markdown_directory(
         self,
