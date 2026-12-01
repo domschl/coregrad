@@ -85,6 +85,12 @@ tools_and_sft:
     format: parquet
     glob: "squad_v2/train-*.parquet"
 
+  rag-hotpotqa:
+    repo: hotpotqa/hotpot_qa
+    license: CC-BY-SA-4.0
+    format: parquet
+    glob: "distractor/train-*.parquet"
+
   math-gsm8k:
     repo: openai/gsm8k
     revision: 740312add88f50c849f834f9b763858a74596f54

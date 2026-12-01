@@ -295,3 +295,30 @@ def test_reward_scoring_and_cpu_sft_grpo_gate2_pipeline(tmp_path: Path) -> None:
     rep = evaluate_gate2(eval_model, tok, eval_path, device=torch.device("cpu"), max_new_tokens_per_turn=12)
     assert rep["calc_total"] == 2
     assert rep["grounded_retrieval_total"] + rep["abstention_total"] == 2
+
+
+def test_public_tools_no_title_leak_and_no_gsm8k_pre_calc_answer_leak() -> None:
+    """Regression guard for Phase 5.4 findings: clean question-derived queries and un-leaked GSM8K <think>."""
+    from pyrenoia.synthetic.public_tools import _build_search_query, _is_self_contained_question
+
+    q = "Why did John Harrison have to wait until 1773 for his longitude prize?"
+    sq = _build_search_query(q)
+    assert "John" in sq and "Harrison" in sq and "1773" in sq
+    assert "Tucson" not in sq and "Wikipedia" not in sq
+
+    assert _is_self_contained_question("Marie Curie", "Where was Marie Curie born?")
+    assert not _is_self_contained_question("Tucson, Arizona", "What is the population of the city?")
+
+    gsm_turns = convert_gsm8k_row(
+        "Natalia sold 48 clips in April and half as many in May. Total?",
+        "May: 48/2 = <<48/2=24>>24.\nTotal: 48+24 = <<48+24=72>>72.\n#### 72",
+    )
+    assert gsm_turns is not None
+    # Verify computed answer '24' does NOT appear in any <|think|> before its <|result|>
+    seen_result_24 = False
+    for t in gsm_turns:
+        if t.role == "result" and t.content == "24":
+            seen_result_24 = True
+        if t.role == "think" and not seen_result_24:
+            assert "24" not in t.content
+

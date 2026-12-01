@@ -23,9 +23,25 @@ _QUERY_STOPWORDS = frozenset(
     {
         "what", "when", "where", "who", "why", "how", "which", "did", "does", "do",
         "is", "are", "was", "were", "the", "a", "an", "in", "of", "to", "for", "on",
-        "at", "by", "with", "from", "as", "and", "or", "that", "this", "it",
+        "at", "by", "with", "from", "as", "and", "or", "that", "this", "it", "be",
+        "been", "being", "have", "has", "had", "can", "could", "would", "should",
+        "will", "please", "tell", "me", "explain", "according", "documents", "document",
+        "wikipedia", "article", "articles", "notes", "survey", "about", "there",
     }
 )
+_SMOLTALK_MATH_CONFLICT_RE = re.compile(
+    r"\b(calculate|compute|evaluate|solve|simplify|derivative|integral|sum of|product of|"
+    r"percentage|percent|how many|how much|what is \d|find the value|area of|volume of|"
+    r"compound interest|total cost|average speed|convert \d)\b|\d+\s*[\+\-\*/\^=]\s*\d+",
+    re.IGNORECASE,
+)
+_SMOLTALK_FACT_CONFLICT_RE = re.compile(
+    r"^\s*(in what year|what year did|what year was|when was .+ born|when did .+ die|"
+    r"who was the (first |current )?(president|prime minister|king|queen|inventor)|"
+    r"what is the capital of|what is the population of|how tall is|how long is the)\b",
+    re.IGNORECASE,
+)
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 def _is_simple_args(args: Any) -> bool:
@@ -219,6 +235,7 @@ def iter_smoltalk_trajectories(
     files: list[Path],
     limit: int | None = None,
     use_default_system_prompt: bool = True,
+    filter_tool_conflicts: bool = True,
 ) -> Iterator[list[Turn]]:
     count = 0
     for f in files:
@@ -242,6 +259,12 @@ def iter_smoltalk_trajectories(
                     turns.append(Turn(role, content))
                     total_chars += len(content)
                 if len(turns) >= 2 and total_chars <= 5000 and any(t.role == "assistant" for t in turns):
+                    if filter_tool_conflicts:
+                        first_user = next((t.content for t in turns if t.role == "user"), "")
+                        if _SMOLTALK_MATH_CONFLICT_RE.search(first_user) or _SMOLTALK_FACT_CONFLICT_RE.search(
+                            first_user
+                        ):
+                            continue
                     # Align system prompt with cognitive-core default so the model learns
                     # to answer general chat / conceptual questions directly without calling tools.
                     if use_default_system_prompt and not has_system:
@@ -252,21 +275,70 @@ def iter_smoltalk_trajectories(
                         return
 
 
-def _build_search_query(title: str, question: str) -> str:
-    clean_title = title.replace("_", " ").strip()
+def _build_search_query(question: str, *, max_words: int = 7) -> str:
+    """Derive a clean keyword search query STRICTLY from the user's question (never leaking hidden titles)."""
     words = [w for w in re.findall(r"[A-Za-z0-9]+", question) if w.lower() not in _QUERY_STOPWORDS]
-    q_part = " ".join(words[:7])
-    if clean_title and clean_title.lower() not in q_part.lower():
-        return f"{clean_title} {q_part}".strip()
-    return q_part or question[:80]
+    dedup: list[str] = []
+    seen: set[str] = set()
+    for w in words:
+        wl = w.lower()
+        if wl not in seen:
+            seen.add(wl)
+            dedup.append(w)
+        if len(dedup) >= max_words:
+            break
+    return " ".join(dedup) if dedup else question.strip()[:80]
+
+
+def _random_doc_id(rng: random.Random) -> str:
+    """Sample realistic diverse document IDs so models never overfit to a single prefix like d0xxx."""
+    style = rng.randrange(6)
+    if style == 0:
+        return f"w{rng.randint(1, 99999):06d}"
+    if style == 1:
+        return f"d{rng.randint(100, 9999)}"
+    if style == 2:
+        return f"doc_{rng.randint(10, 999)}{rng.choice('abcdefgh')}"
+    if style == 3:
+        return f"art_{rng.randint(1, 9999)}"
+    if style == 4:
+        return f"p{rng.randint(10, 9999)}"
+    return f"ref_{rng.randint(1, 999)}"
+
+
+def _is_self_contained_question(title: str, question: str) -> bool:
+    """Return True if the question itself names the subject (avoids SQuAD 'when was it founded?' traps)."""
+    q_low = question.lower()
+    title_words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z0-9]+", title.replace("_", " "))
+        if len(w) >= 4 and w.lower() not in _QUERY_STOPWORDS
+    ]
+    if not title_words:
+        return False
+    return any(tw in q_low for tw in title_words)
+
+
+def _extract_supporting_sentence(context: str, answer: str) -> str | None:
+    """Locate the single clean sentence in `context` that contains `answer`."""
+    ans_low = answer.strip().lower()
+    if not ans_low:
+        return None
+    for sent in _SENT_SPLIT_RE.split(context.strip()):
+        s = sent.strip()
+        if ans_low in s.lower() and 20 <= len(s) <= 280:
+            return s
+    return None
 
 
 def iter_squad_v2_trajectories(
     files: list[Path],
     limit: int | None = None,
     seed: int = 2026,
+    *,
+    require_self_contained: bool = True,
 ) -> Iterator[list[Turn]]:
-    """Convert SQuAD v2 real-passage QA & unanswerable questions into grounded search+cite trajectories."""
+    """Convert self-contained SQuAD v2 passages into clean, title-leak-free grounded search+cite trajectories."""
     rng = random.Random(seed)
     rows_pool: list[dict[str, Any]] = []
     for f in files:
@@ -277,7 +349,6 @@ def iter_squad_v2_trajectories(
     if not rows_pool:
         return
 
-    # Group unique contexts by title for clean negative distractors from other topics
     by_title: dict[str, list[str]] = {}
     for row in rows_pool:
         title = str(row.get("title", "")).replace("_", " ").strip()
@@ -298,50 +369,80 @@ def iter_squad_v2_trajectories(
         ans_texts = answers_obj.get("text", []) if isinstance(answers_obj, dict) else []
         if not title or not context or not question or len(context) > 1600:
             continue
+        if require_self_contained and not _is_self_contained_question(title, question):
+            continue
 
-        target_id = f"d{rng.randint(1, 999):04d}"
+        used_ids: set[str] = set()
+
+        def _next_id(seen: set[str] = used_ids) -> str:
+            for _ in range(20):
+                cand = _random_doc_id(rng)
+                if cand not in seen:
+                    seen.add(cand)
+                    return cand
+            cand = f"doc_{len(seen) + 100}"
+            seen.add(cand)
+            return cand
+
+        target_id = _next_id()
         hits: list[dict[str, object]] = [
             {"doc_id": target_id, "title": title, "span": [0, len(context)], "text": context}
         ]
-        # Add 1-2 distractor passages from different topics and shuffle hit ranks
         n_dist = rng.choice([1, 2])
         for _ in range(n_dist):
             other_t = rng.choice(all_titles)
             if other_t == title:
                 continue
             other_ctx = rng.choice(by_title[other_t])[:900]
-            dist_id = f"d{rng.randint(1, 999):04d}"
-            if dist_id == target_id:
-                dist_id = f"d{(int(target_id[1:]) % 998) + 1:04d}"
             hits.append(
-                {"doc_id": dist_id, "title": other_t, "span": [0, len(other_ctx)], "text": other_ctx}
+                {"doc_id": _next_id(), "title": other_t, "span": [0, len(other_ctx)], "text": other_ctx}
             )
         rng.shuffle(hits)
 
-        query = _build_search_query(title, question)
+        query = _build_search_query(question)
         res_json = json.dumps(hits, ensure_ascii=False)
 
         if ans_texts:
             ans = str(ans_texts[0]).strip()
             if not ans:
                 continue
+            support_sent = _extract_supporting_sentence(context, ans)
+            cite = f"<|cite|>{target_id}<|/cite|>"
+            if support_sent is not None:
+                clean_sent = support_sent.rstrip(". ")
+                tpl = rng.randrange(3)
+                if tpl == 0:
+                    final_ans = f"According to the documents, {clean_sent} {cite}."
+                elif tpl == 1:
+                    final_ans = f"{ans}. Specifically, {clean_sent} {cite}."
+                else:
+                    final_ans = f"{clean_sent} {cite}."
+                think_post = f"Document {target_id} ({title}) states: {clean_sent}."
+            else:
+                final_ans = f"According to the documents, the answer is {ans} {cite}."
+                think_post = f"Document {target_id} ({title}) directly answers the question: {ans}."
+
             turns = [
                 Turn("system", DEFAULT_SYSTEM_PROMPT),
                 Turn("user", question),
-                Turn("think", f"Search the documents for information about {title}."),
+                Turn("think", f"Search the documents for {query}."),
                 Turn("call", format_tool_call("search", query=query, k=3)),
                 Turn("result", res_json),
-                Turn("think", f"Passage {target_id} ({title}) directly answers the question: {ans}."),
-                Turn("assistant", f"According to the documents, {ans} <|cite|>{target_id}<|/cite|>."),
+                Turn("think", think_post),
+                Turn("assistant", final_ans),
             ]
         else:
+            hit_titles = ", ".join(str(h["title"]) for h in hits[:3])
             turns = [
                 Turn("system", DEFAULT_SYSTEM_PROMPT),
                 Turn("user", question),
-                Turn("think", f"Search the documents for information about {title}."),
+                Turn("think", f"Search the documents for {query}."),
                 Turn("call", format_tool_call("search", query=query, k=3)),
                 Turn("result", res_json),
-                Turn("think", "The retrieved passages do not contain an answer to this question. I should abstain."),
+                Turn(
+                    "think",
+                    f"I checked the retrieved passages ({hit_titles}), and none of them contain the answer. I should abstain.",
+                ),
                 Turn("assistant", "I could not find the answer to that question in the available documents."),
             ]
 
@@ -351,8 +452,211 @@ def iter_squad_v2_trajectories(
             return
 
 
+def iter_hotpotqa_trajectories(
+    files: list[Path],
+    limit: int | None = None,
+    seed: int = 2026,
+    *,
+    abstain_ratio: float = 0.12,
+) -> Iterator[list[Turn]]:
+    """Convert HotpotQA multi-hop Wikipedia lead paragraphs into clean, grounded 1-2 hop RAG trajectories.
+
+    All queries are derived strictly from the user question (hop 1) or from text actually returned in hop 1
+    results (hop 2) — never leaking hidden gold titles. Every trajectory is verified against live BM25
+    retrieval over the 10-paragraph pool so the assistant always synthesizes strictly from retrieved text.
+    """
+    from pyrenoia.tools.retriever import Document, InMemoryBM25Retriever
+
+    rng = random.Random(seed)
+    rows: list[dict[str, Any]] = []
+    for f in files:
+        pf = pq.ParquetFile(f)
+        tbl = pf.read(columns=["question", "answer", "type", "supporting_facts", "context"])
+        rows.extend(tbl.to_pylist())
+    if not rows:
+        return
+    rng.shuffle(rows)
+
+    count = 0
+    for row in rows:
+        question = str(row.get("question", "")).strip()
+        answer = str(row.get("answer", "")).strip()
+        sf = row.get("supporting_facts") or {}
+        ctx = row.get("context") or {}
+        ctx_titles = ctx.get("title") or []
+        ctx_sents = ctx.get("sentences") or []
+        sf_titles = sf.get("title") or []
+        sf_sids = sf.get("sent_id") or []
+        if not question or not answer or not ctx_titles or not sf_titles:
+            continue
+
+        # Map each title to its full lead paragraph and its sentence list
+        title_to_sents: dict[str, list[str]] = {}
+        for t, s_list in zip(ctx_titles, ctx_sents, strict=False):
+            t_str = str(t).strip()
+            sents = [str(s).strip() for s in s_list if str(s).strip()]
+            if t_str and sents:
+                title_to_sents[t_str] = sents
+
+        gold_titles: list[str] = []
+        gold_sents_by_title: dict[str, list[str]] = {}
+        for t, sid in zip(sf_titles, sf_sids, strict=False):
+            t_str = str(t).strip()
+            if t_str not in title_to_sents:
+                continue
+            if t_str not in gold_titles:
+                gold_titles.append(t_str)
+            sents = title_to_sents[t_str]
+            if isinstance(sid, int) and 0 <= sid < len(sents):
+                s_val = sents[sid]
+                lst = gold_sents_by_title.setdefault(t_str, [])
+                if s_val not in lst:
+                    lst.append(s_val)
+
+        if len(gold_titles) < 1:
+            continue
+
+        # Build diverse doc_ids for the 10-article local pool
+        used_ids: set[str] = set()
+        docs: list[Document] = []
+        title_to_id: dict[str, str] = {}
+        for t_str, sents in title_to_sents.items():
+            text = " ".join(sents)
+            if len(text) > 1200:
+                text = text[:1200].rsplit(" ", 1)[0]
+            did = _random_doc_id(rng)
+            while did in used_ids:
+                did = _random_doc_id(rng)
+            used_ids.add(did)
+            title_to_id[t_str] = did
+            docs.append(Document(doc_id=did, title=t_str, text=text, source="wikipedia"))
+
+        # Optional negative/abstention variant: remove gold docs so search returns distractors only
+        make_abstain = rng.random() < abstain_ratio
+        if make_abstain:
+            neg_docs = [d for d in docs if d.title not in gold_titles]
+            if len(neg_docs) < 3:
+                continue
+            ret = InMemoryBM25Retriever(neg_docs)
+            q1 = _build_search_query(question)
+            hits1 = ret.search(q1, k=3)
+            if not hits1:
+                continue
+            res1 = json.dumps(
+                [{"doc_id": h.doc_id, "title": h.title, "span": [h.start, h.end], "text": h.text} for h in hits1],
+                ensure_ascii=False,
+            )
+            hit_titles = ", ".join(h.title for h in hits1)
+            yield [
+                Turn("system", DEFAULT_SYSTEM_PROMPT),
+                Turn("user", question),
+                Turn("think", f"Search the documents for {q1}."),
+                Turn("call", format_tool_call("search", query=q1, k=3)),
+                Turn("result", res1),
+                Turn(
+                    "think",
+                    f"The retrieved documents ({hit_titles}) do not contain the facts needed to answer this question. I should abstain.",
+                ),
+                Turn("assistant", "I could not find enough information in the available documents to answer that question."),
+            ]
+            count += 1
+            if limit is not None and count >= limit:
+                return
+            continue
+
+        ret = InMemoryBM25Retriever(docs)
+        q1 = _build_search_query(question)
+        hits1 = ret.search(q1, k=3)
+        if not hits1:
+            continue
+        retrieved_titles = {h.title for h in hits1}
+        res1 = json.dumps(
+            [{"doc_id": h.doc_id, "title": h.title, "span": [h.start, h.end], "text": h.text} for h in hits1],
+            ensure_ascii=False,
+        )
+
+        turns: list[Turn] = [
+            Turn("system", DEFAULT_SYSTEM_PROMPT),
+            Turn("user", question),
+            Turn("think", f"Search the documents for {q1}."),
+            Turn("call", format_tool_call("search", query=q1, k=3)),
+            Turn("result", res1),
+        ]
+
+        # If a second gold supporting article wasn't found on hop 1, execute a grounded hop-2 search
+        missing_gold = [gt for gt in gold_titles if gt not in retrieved_titles]
+        if missing_gold:
+            # Ground hop-2 query strictly in bridge entity that ALREADY appeared in hop-1 retrieved text or question
+            hop1_text_low = (question + " " + " ".join(h.text for h in hits1)).lower()
+            bridge_target = None
+            for mg in missing_gold:
+                if mg.lower() in hop1_text_low:
+                    bridge_target = mg
+                    break
+            if bridge_target is None:
+                continue
+            q2 = _build_search_query(bridge_target, max_words=6)
+            if q2.lower() == q1.lower():
+                continue
+            hits2 = ret.search(q2, k=3)
+            if not hits2:
+                continue
+            retrieved_titles.update(h.title for h in hits2)
+            res2 = json.dumps(
+                [{"doc_id": h.doc_id, "title": h.title, "span": [h.start, h.end], "text": h.text} for h in hits2],
+                ensure_ascii=False,
+            )
+            turns.extend(
+                [
+                    Turn("think", f"Now search for {bridge_target} to find the remaining facts."),
+                    Turn("call", format_tool_call("search", query=q2, k=3)),
+                    Turn("result", res2),
+                ]
+            )
+
+        if not all(gt in retrieved_titles for gt in gold_titles):
+            continue
+
+        # Synthesize a faithful, multi-sentence cited answer directly from retrieved supporting sentences
+        evidence_clauses: list[str] = []
+        for gt in gold_titles[:2]:
+            did = title_to_id[gt]
+            s_list = gold_sents_by_title.get(gt) or title_to_sents[gt][:1]
+            sent = s_list[0].strip().rstrip(". ")
+            if len(sent) > 220:
+                sent = sent[:220].rsplit(" ", 1)[0].rstrip(".,; ")
+            evidence_clauses.append(f"{sent} <|cite|>{did}<|/cite|>.")
+
+        think_summary = " ".join(
+            f"From {title_to_id[gt]} ({gt}): {(gold_sents_by_title.get(gt) or title_to_sents[gt][:1])[0][:160]}"
+            for gt in gold_titles[:2]
+        )
+        ans_low = answer.lower()
+        if ans_low in {"yes", "no"}:
+            final_ans = f"{answer.capitalize()}. " + " ".join(evidence_clauses)
+        elif any(ans_low in cl.lower() for cl in evidence_clauses):
+            final_ans = f"According to the documents, the answer is {answer}. " + " ".join(evidence_clauses)
+        else:
+            final_ans = " ".join(evidence_clauses) + f" Therefore, the answer is {answer}."
+
+        turns.extend(
+            [
+                Turn("think", f"{think_summary} Therefore the answer is {answer}."),
+                Turn("assistant", final_ans),
+            ]
+        )
+        yield turns
+        count += 1
+        if limit is not None and count >= limit:
+            return
+
+
 def convert_gsm8k_row(question: str, answer_text: str) -> list[Turn] | None:
-    """Convert one GSM8K solution with <<expr=val>> tags into a verified calc() trajectory."""
+    """Convert one GSM8K solution with <<expr=val>> tags into a verified calc() trajectory.
+
+    Never leaks the computed numeric result into <|think|> before calling calc(expr=...) so the model
+    learns to wait for and read <|result|> across multi-step calculations.
+    """
     if "####" not in answer_text:
         return None
     body, final_part = answer_text.rsplit("####", 1)
@@ -368,20 +672,28 @@ def convert_gsm8k_row(question: str, answer_text: str) -> list[Turn] | None:
         Turn("system", DEFAULT_SYSTEM_PROMPT),
         Turn("user", question.strip()),
     ]
-    # Emit concise step-by-step think + verified calc() calls
     lines = [ln.strip() for ln in body.strip().splitlines() if ln.strip()]
     any_valid_call = False
     for line in lines:
         matches = list(_GSM8K_CALC_RE.finditer(line))
-        clean_thought = _GSM8K_CALC_RE.sub(lambda m: m.group(2), line).strip()
-        if clean_thought:
-            turns.append(Turn("think", clean_thought))
-        for m in matches:
+        if not matches:
+            continue
+        for idx_m, m in enumerate(matches):
             raw_expr = m.group(1).strip().replace(",", "").replace("x", "*").replace("X", "*")
             try:
                 computed = safe_calc(raw_expr)
             except (ValueError, ArithmeticError, OverflowError):
                 return None
+            # Keep only the problem-setup prefix before the first '=' or '<<' (never the answer!)
+            if idx_m == 0:
+                prefix = line[: m.start()].split("=", 1)[0].strip(" :-,.")
+                if prefix and len(prefix) <= 100 and not prefix.replace(".", "").isdigit():
+                    think_text = f"{prefix}: compute {raw_expr}."
+                else:
+                    think_text = f"Compute {raw_expr}."
+            else:
+                think_text = f"Next, compute {raw_expr}."
+            turns.append(Turn("think", think_text))
             turns.append(Turn("call", format_tool_call("calc", expr=raw_expr)))
             turns.append(Turn("result", computed))
             any_valid_call = True
@@ -389,6 +701,7 @@ def convert_gsm8k_row(question: str, answer_text: str) -> list[Turn] | None:
     if not any_valid_call:
         return None
 
+    turns.append(Turn("think", f"The calculations give {final_num}."))
     turns.append(Turn("assistant", f"The final answer is {final_num}."))
     return turns
 
