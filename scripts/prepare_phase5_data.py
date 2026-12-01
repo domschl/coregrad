@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare Phase 5 unified cognitive-core dataset (Phase 3 SFT v2 + BPE-aligned coregrad-DSL).
+"""Prepare Phase 5 unified cognitive-core dataset (Phase 3 SFT v2 + BPE-aligned pyrenoia-DSL).
 
 Outputs (under data/phase5/):
 - sft/train.jsonl & sft/val.jsonl : unified masked trajectories (Phase 3 + 4-level DSL + multi-depth logic DSL)
-- dsl_eval_tasks.json             : locked held-out 160-task coregrad-DSL benchmark (40 per level)
+- dsl_eval_tasks.json             : locked held-out 160-task pyrenoia-DSL benchmark (40 per level)
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ import json
 import random
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.synthetic.dsl_gen import generate_dsl_tasks
-from coregrad.synthetic.logic_gen import generate_logic_tasks
-from coregrad.tools import Turn
+from pyrenoia.config import load_local_paths
+from pyrenoia.synthetic.dsl_gen import generate_dsl_tasks
+from pyrenoia.synthetic.logic_gen import generate_logic_tasks
+from pyrenoia.tools import Turn
 
 
 def _turns_to_record(source: str, turns: list[Turn]) -> dict[str, object]:
@@ -41,8 +41,8 @@ def _write_jsonl(path: Path, records: list[dict[str, object]]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Phase 5 unified SFT + coregrad-DSL dataset.")
-    parser.add_argument("--n-dsl", type=int, default=24000, help="4-level coregrad-DSL trajectories")
+    parser = argparse.ArgumentParser(description="Build Phase 5 unified SFT + pyrenoia-DSL dataset.")
+    parser.add_argument("--n-dsl", type=int, default=24000, help="4-level pyrenoia-DSL trajectories")
     parser.add_argument("--n-logic-dsl", type=int, default=8000, help="Open-vocab multi-depth prove() trajectories")
     parser.add_argument("--n-eval-per-level", type=int, default=40, help="Held-out tasks per DSL level")
     parser.add_argument("--seed", type=int, default=5026)
@@ -62,7 +62,7 @@ def main() -> int:
     val_records = _read_jsonl(p3_val) if p3_val.exists() else []
     print(f"  Phase 3 base: train={len(train_records):,}, val={len(val_records):,}", flush=True)
 
-    print("Generating open-vocab BPE-aligned 4-level coregrad-DSL trajectories...", flush=True)
+    print("Generating open-vocab BPE-aligned 4-level pyrenoia-DSL trajectories...", flush=True)
     dsl_tasks = generate_dsl_tasks(args.n_dsl, seed=args.seed + 1)
     dsl_records = [_turns_to_record(f"dsl-{t.level}", t.turns) for t in dsl_tasks]
 
@@ -97,7 +97,7 @@ def main() -> int:
         flush=True,
     )
 
-    # Locked held-out coregrad-DSL eval suite (40 per level; logic uses strictly disjoint _EVAL_PREDS)
+    # Locked held-out pyrenoia-DSL eval suite (40 per level; logic uses strictly disjoint _EVAL_PREDS)
     eval_tasks: list[dict[str, object]] = []
     eval_logic = generate_logic_tasks(
         args.n_eval_per_level,

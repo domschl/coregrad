@@ -9,9 +9,9 @@ from pathlib import Path
 
 import torch
 
-from coregrad.config import load_local_paths
-from coregrad.eval.gate2 import evaluate_gate2
-from coregrad.model import load_checkpoint_model_and_tokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.eval.gate2 import evaluate_gate2
+from pyrenoia.model import load_checkpoint_model_and_tokenizer
 
 
 def main() -> int:

@@ -25,12 +25,12 @@ import pyarrow.parquet as pq
 import torch
 import torch.nn.functional as F
 
-from coregrad.config import load_local_paths
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.model.memory_bridge import CoreGradMemoryBridge, MemoryBridgeConfig
-from coregrad.tokenizer import CoreGradTokenizer
-from coregrad.tools import EmbeddingGemma2Embedder
-from coregrad.train.monitor import RunLogger
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.model.memory_bridge import MemoryBridgeConfig, PyrenoiaMemoryBridge
+from pyrenoia.tokenizer import PyrenoiaTokenizer
+from pyrenoia.tools import EmbeddingGemma2Embedder
+from pyrenoia.train.monitor import RunLogger
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -54,7 +54,7 @@ def _token_f1(pred: str, gold: str) -> float:
 
 
 def _encode_qa_pair(
-    tokenizer: CoreGradTokenizer, question: str, answer: str, max_len: int = 128
+    tokenizer: PyrenoiaTokenizer, question: str, answer: str, max_len: int = 128
 ) -> tuple[list[int], list[int], int]:
     """Encode prompt='Question: ...\nAnswer:' + target=' <answer><|eos|>' with prompt masked."""
     prompt_str = f"Question: {question}\nAnswer:"
@@ -71,8 +71,8 @@ def _encode_qa_pair(
 def _precompute_passage_memories(
     mode: str,
     passages: list[str],
-    bridge: CoreGradMemoryBridge,
-    tokenizer: CoreGradTokenizer,
+    bridge: PyrenoiaMemoryBridge,
+    tokenizer: PyrenoiaTokenizer,
     device: torch.device,
     retro_slots: int = 8,
     max_passage_tokens: int = 160,
@@ -165,8 +165,8 @@ def _build_memory_batch(
 
 @torch.no_grad()
 def _generate_answer(
-    bridge: CoreGradMemoryBridge,
-    tokenizer: CoreGradTokenizer,
+    bridge: PyrenoiaMemoryBridge,
+    tokenizer: PyrenoiaTokenizer,
     question: str,
     mem: torch.Tensor | None,
     mem_mask: torch.Tensor | None,
@@ -193,8 +193,8 @@ def _generate_answer(
 
 @torch.no_grad()
 def evaluate_text_prompt_baseline(
-    bridge: CoreGradMemoryBridge,
-    tokenizer: CoreGradTokenizer,
+    bridge: PyrenoiaMemoryBridge,
+    tokenizer: PyrenoiaTokenizer,
     val_passages: list[str],
     val_raw: list[tuple[str, list[str], int]],
     device: torch.device,
@@ -256,8 +256,8 @@ def evaluate_text_prompt_baseline(
 
 @torch.no_grad()
 def evaluate_bridge(
-    bridge: CoreGradMemoryBridge,
-    tokenizer: CoreGradTokenizer,
+    bridge: PyrenoiaMemoryBridge,
+    tokenizer: PyrenoiaTokenizer,
     val_items: list[tuple[list[int], list[int], int, int]],
     val_raw: list[tuple[str, list[str], int]],
     val_mem_bank: torch.Tensor,
@@ -359,7 +359,7 @@ def main() -> int:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-    tokenizer = CoreGradTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
+    tokenizer = PyrenoiaTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
     sq_train = paths.hf_cache_dir / "rajpurkar/squad_v2/squad_v2/train-00000-of-00001.parquet"
     sq_val = paths.hf_cache_dir / "rajpurkar/squad_v2/squad_v2/validation-00000-of-00001.parquet"
 
@@ -401,7 +401,7 @@ def main() -> int:
     )
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    base_model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device)
+    base_model = PyrenoiaLM(ModelConfig(**ckpt["model_config"])).to(device)
     base_model.load_state_dict(ckpt["model_state_dict"])
 
     bridge_cfg = MemoryBridgeConfig(
@@ -409,7 +409,7 @@ def main() -> int:
         retro_slots_per_passage=args.retro_slots,
         freeze_base=True,
     )
-    bridge = CoreGradMemoryBridge(base_model, bridge_cfg, memory_mode=args.mode).to(device)
+    bridge = PyrenoiaMemoryBridge(base_model, bridge_cfg, memory_mode=args.mode).to(device)
     top_params: list[torch.nn.Parameter] = []
     if args.unfreeze_top:
         start_layer = min(bridge_cfg.bridge_layers)

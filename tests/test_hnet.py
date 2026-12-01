@@ -1,13 +1,13 @@
-"""Unit tests for Gate 4 coregrad-Byte (ByteTokenizer + H-Net dynamic patching + Outer GRU)."""
+"""Unit tests for Gate 4 pyrenoia-Byte (ByteTokenizer + H-Net dynamic patching + Outer GRU)."""
 
 from __future__ import annotations
 
 import torch
 
-from coregrad.model.hnet import CoreGradByteLM, HNetConfig, parallel_ema_scan
-from coregrad.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
-from coregrad.tokenizer.special_tokens import CALL_END, CALL_START, USER_END, USER_START
-from coregrad.train.optim import build_optimizer
+from pyrenoia.model.hnet import HNetConfig, PyrenoiaByteLM, parallel_ema_scan
+from pyrenoia.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
+from pyrenoia.tokenizer.special_tokens import CALL_END, CALL_START, USER_END, USER_START
+from pyrenoia.train.optim import build_optimizer
 
 
 def test_byte_tokenizer_multiscript_and_special_tokens() -> None:
@@ -62,7 +62,7 @@ def test_hnet_strict_causality_and_router_gradient_flow() -> None:
         window_size=32,
         target_ratio=4.0,
     )
-    model = CoreGradByteLM(cfg)
+    model = PyrenoiaByteLM(cfg)
     x = torch.randint(32, 122, (2, 48))
     y = torch.randint(32, 122, (2, 48))
 
@@ -146,7 +146,7 @@ def test_hnet_v2_asymmetric_and_causal_conv_strict_causality() -> None:
         target_ratio=4.5,
         ratio_loss_weight=0.05,
     )
-    model = CoreGradByteLM(cfg)
+    model = PyrenoiaByteLM(cfg)
     x = torch.randint(32, 122, (2, 48))
     y = torch.randint(32, 122, (2, 48))
 
@@ -196,7 +196,7 @@ def test_hnet_entropy_adaptive_ratio_loss() -> None:
         max_target_ratio=10.0,
         ratio_loss_weight=0.03,
     )
-    model = CoreGradByteLM(cfg)
+    model = PyrenoiaByteLM(cfg)
     x = torch.randint(32, 122, (2, 48))
     y = torch.randint(32, 122, (2, 48))
 
@@ -241,7 +241,7 @@ def test_hnet_two_stage_hierarchical_strict_causality_and_grads() -> None:
         stage1_target_ratio=2.5,
         ratio_loss_weight=0.03,
     )
-    model = CoreGradByteLM(cfg)
+    model = PyrenoiaByteLM(cfg)
     x = torch.randint(32, 122, (2, 64))
     y = torch.randint(32, 122, (2, 64))
 

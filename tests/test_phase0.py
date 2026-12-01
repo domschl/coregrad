@@ -7,8 +7,8 @@ import sys
 
 import torch
 
-from coregrad.config import REPO_ROOT, load_yaml
-from coregrad.model import CoreGradLM, ModelConfig
+from pyrenoia.config import REPO_ROOT, load_yaml
+from pyrenoia.model import ModelConfig, PyrenoiaLM
 
 
 def test_model_configs_instantiate_and_parameter_counts() -> None:
@@ -20,7 +20,7 @@ def test_model_configs_instantiate_and_parameter_counts() -> None:
     for filename, (lo, hi) in expected_ranges.items():
         cfg = ModelConfig.from_yaml(REPO_ROOT / "configs" / filename)
         with torch.device("meta"):
-            model = CoreGradLM(cfg)
+            model = PyrenoiaLM(cfg)
         n_params = model.num_parameters(non_embedding=False)
         assert lo <= n_params <= hi, f"{filename}: got {n_params:,}, expected [{lo:,}, {hi:,}]"
         assert model.lm_head.weight is model.tok_emb.weight
@@ -39,7 +39,7 @@ def test_forward_backward_and_masked_loss() -> None:
         qk_norm=True,
         tie_embeddings=True,
     )
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     x = torch.randint(0, cfg.vocab_size, (2, 16))
     targets = torch.randint(0, cfg.vocab_size, (2, 16))
     # Mask first half of targets (verifies SFT loss masking works cleanly)
@@ -66,7 +66,7 @@ def test_generate_respects_eos_and_length() -> None:
         n_kv_heads=2,
         d_ff=64,
     )
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     prompt = torch.tensor([[1, 2, 3]], dtype=torch.long)
     out = model.generate(prompt, max_new_tokens=5, temperature=0.0)
     assert out.shape == (1, 8)

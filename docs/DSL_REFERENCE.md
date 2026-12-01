@@ -1,10 +1,10 @@
-# `coregrad-DSL` Language Reference
+# `pyrenoia-DSL` Language Reference
 
-> **Implementation:** [`src/coregrad/tools/dsl.py`](../src/coregrad/tools/dsl.py) · **Curriculum Generator:** [`src/coregrad/synthetic/dsl_gen.py`](../src/coregrad/synthetic/dsl_gen.py) · **Unit Tests:** [`tests/test_dsl.py`](../tests/test_dsl.py)
+> **Implementation:** [`src/pyrenoia/tools/dsl.py`](../src/pyrenoia/tools/dsl.py) · **Curriculum Generator:** [`src/pyrenoia/synthetic/dsl_gen.py`](../src/pyrenoia/synthetic/dsl_gen.py) · **Unit Tests:** [`tests/test_dsl.py`](../tests/test_dsl.py)
 
-`coregrad-DSL` is a unified, 100% sandboxed, terse ASCII-functional language for **exact arithmetic, variable bindings, array pipelines, bounded recursion, symbolic algebra/calculus (SymPy), and formal forward-chaining logic (`prove`)**.
+`pyrenoia-DSL` is a unified, 100% sandboxed, terse ASCII-functional language for **exact arithmetic, variable bindings, array pipelines, bounded recursion, symbolic algebra/calculus (SymPy), and formal forward-chaining logic (`prove`)**.
 
-It is designed as a single universal coprocessor for compact (`25M–125M`) cognitive cores and is wired transparently behind the canonical `calc(expr="...")` tool in [`executor.py`](../src/coregrad/tools/executor.py) — preserving `coregrad`'s minimal 4-tool interface (`search`, `read`, `calc`, `list_docs`).
+It is designed as a single universal coprocessor for compact (`25M–125M`) cognitive cores and is wired transparently behind the canonical `calc(expr="...")` tool in [`executor.py`](../src/pyrenoia/tools/executor.py) — preserving `coregrad`'s minimal 4-tool interface (`search`, `read`, `calc`, `list_docs`).
 
 ```python
 from coregrad.tools.dsl import safe_dsl
@@ -33,7 +33,7 @@ In our Phase 5.1 ablations ([`EXPERIMENTS.md`](EXPERIMENTS.md) §3), BPE-aligned
 
 ## 2. Program Structure, Literals & Bindings
 
-A `coregrad-DSL` program is one or more statements separated by `;`. Statements execute left-to-right in a shared environment, and the **value of the final statement** is formatted and returned.
+A `pyrenoia-DSL` program is one or more statements separated by `;`. Statements execute left-to-right in a shared environment, and the **value of the final statement** is formatted and returned.
 
 ### Literals & Built-in Constants
 | Kind | Syntax | Example |
@@ -203,7 +203,7 @@ prove([ clause_1, clause_2, ... ], entity : TargetPredicate)
 
 ## 8. Security Sandbox & Resource Limits
 
-`coregrad-DSL` uses a hand-written lexer, recursive-descent parser, and tree-walking evaluator — **never** Python `eval`/`exec`, with zero import, attribute-access, or filesystem surface. Every failure raises `DSLError`, which `ToolExecutor` returns cleanly inside `<|result|>Error: ...<|/result|>`.
+`pyrenoia-DSL` uses a hand-written lexer, recursive-descent parser, and tree-walking evaluator — **never** Python `eval`/`exec`, with zero import, attribute-access, or filesystem surface. Every failure raises `DSLError`, which `ToolExecutor` returns cleanly inside `<|result|>Error: ...<|/result|>`.
 
 | Guard | Limit |
 |---|---:|
@@ -220,7 +220,7 @@ prove([ clause_1, clause_2, ... ], entity : TargetPredicate)
 
 ## 9. End-to-End Tool-Protocol Examples
 
-How `coregrad` invokes `coregrad-DSL` inside the canonical tool protocol:
+How `coregrad` invokes `pyrenoia-DSL` inside the canonical tool protocol:
 
 ```text
 <|user|>What is the sum of squares of even numbers from 1 to 20?<|/user|>

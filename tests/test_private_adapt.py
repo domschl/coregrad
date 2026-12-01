@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from coregrad.app.adapt import build_mixture_spec, prepare_private_corpus
-from coregrad.data.markdown_clean import clean_markdown_html
-from coregrad.tools.retriever import HybridMarkdownIndex
+from pyrenoia.app.adapt import build_mixture_spec, prepare_private_corpus
+from pyrenoia.data.markdown_clean import clean_markdown_html
+from pyrenoia.tools.retriever import HybridMarkdownIndex
 
 
 def test_clean_markdown_html_strips_styling_preserves_scripts_and_protocol() -> None:

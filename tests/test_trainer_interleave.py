@@ -8,10 +8,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.synthetic.dsl_gen import generate_dsl_tasks
-from coregrad.tokenizer import train_bpe_tokenizer
-from coregrad.train.trainer import TrainConfig, _PackedSFTCycle, train_pretrain
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.synthetic.dsl_gen import generate_dsl_tasks
+from pyrenoia.tokenizer import train_bpe_tokenizer
+from pyrenoia.train.trainer import TrainConfig, _PackedSFTCycle, train_pretrain
 
 
 def test_packed_sft_cycle_and_interleaved_pretrain_step(tmp_path: Path) -> None:
@@ -124,6 +124,6 @@ def test_packed_sft_cycle_and_interleaved_pretrain_step(tmp_path: Path) -> None:
         device=torch.device("cpu"),
     )
     ckpt = torch.load(dec_dir / "latest.pt", map_location="cpu", weights_only=False)
-    model = CoreGradLM(ModelConfig(**ckpt["model_config"]))
+    model = PyrenoiaLM(ModelConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model_state_dict"])
     assert ckpt["step"] == 2

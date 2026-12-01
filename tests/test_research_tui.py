@@ -6,14 +6,14 @@ import io
 
 from rich.console import Console
 
-from coregrad.app.tui import ResearchTUI, format_citations_plain, parse_rollout_steps
-from coregrad.tools.rollout import RolloutTrace
+from pyrenoia.app.tui import ResearchTUI, format_citations_plain, parse_rollout_steps
+from pyrenoia.tools.rollout import RolloutTrace
 
 
 def _sample_trace() -> RolloutTrace:
     rendered = (
         "<|system|>sys<|/system|><|user|>How many years apart were Book A and Book B?<|/user|>"
-        "<|assistant|><|think|>I need to search for both books, then subtract their years using coregrad-DSL.<|/think|>"
+        "<|assistant|><|think|>I need to search for both books, then subtract their years using pyrenoia-DSL.<|/think|>"
         '<|call|>search(query="Book A Book B", k=2)<|/call|>'
         '<|result|>[{"doc_id": "d1042", "title": "Chronicle", "span": [0, 50], "text": "Book A appeared in 1916 and Book B in 1876."}]<|/result|>'
         '<|call|>calc(expr="1916 - 1876")<|/call|>'
@@ -38,7 +38,7 @@ def _sample_trace() -> RolloutTrace:
 def test_parse_rollout_steps_extracts_think_search_and_dsl_in_order() -> None:
     steps = parse_rollout_steps(_sample_trace().rendered_text)
     assert [s.kind for s in steps] == ["think", "tool", "tool", "think"]
-    assert "coregrad-DSL" in steps[0].content
+    assert "pyrenoia-DSL" in steps[0].content
     assert steps[1].tool_name == "search"
     assert steps[1].result is not None and "d1042" in steps[1].result
     assert steps[2].tool_name == "calc"
@@ -54,7 +54,7 @@ def test_rich_tui_renders_thinking_dsl_retrieval_and_citation_badges() -> None:
     out = buf.getvalue()
     assert "Thinking" in out
     assert "Tool · search" in out
-    assert "coregrad-DSL / calc" in out
+    assert "pyrenoia-DSL / calc" in out
     assert "1916 - 1876" in out
     assert "40" in out
     assert "[d1042]" in out

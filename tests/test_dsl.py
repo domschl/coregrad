@@ -1,14 +1,14 @@
-"""Unit tests for coregrad-DSL (unified arithmetic, arrays/pipes, recursion, SymPy, logic prover)."""
+"""Unit tests for pyrenoia-DSL (unified arithmetic, arrays/pipes, recursion, SymPy, logic prover)."""
 
 from __future__ import annotations
 
 import pytest
 
-from coregrad.synthetic.dsl_gen import generate_dsl_tasks
-from coregrad.synthetic.logic_gen import generate_logic_tasks
-from coregrad.tools.dsl import DSLError, safe_dsl
-from coregrad.tools.executor import ToolExecutor
-from coregrad.tools.protocol import extract_tool_calls, render_trajectory
+from pyrenoia.synthetic.dsl_gen import generate_dsl_tasks
+from pyrenoia.synthetic.logic_gen import generate_logic_tasks
+from pyrenoia.tools.dsl import DSLError, safe_dsl
+from pyrenoia.tools.executor import ToolExecutor
+from pyrenoia.tools.protocol import extract_tool_calls, render_trajectory
 
 
 def test_dsl_arithmetic_variables_and_pipes() -> None:

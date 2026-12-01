@@ -19,16 +19,16 @@ import pyarrow.parquet as pq
 import torch
 import torch.nn.functional as F
 
-from coregrad.config import load_local_paths
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.model.memory_bridge import CoreGradMemoryBridge, LatentQueryHead, MemoryBridgeConfig
-from coregrad.tokenizer import CoreGradTokenizer
-from coregrad.tools import Document, EmbeddingGemma2Embedder, InMemoryBM25Retriever
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.model.memory_bridge import LatentQueryHead, MemoryBridgeConfig, PyrenoiaMemoryBridge
+from pyrenoia.tokenizer import PyrenoiaTokenizer
+from pyrenoia.tools import Document, EmbeddingGemma2Embedder, InMemoryBM25Retriever
 
 
 def _extract_pooled_hidden_states(
-    bridge: CoreGradMemoryBridge,
-    tokenizer: CoreGradTokenizer,
+    bridge: PyrenoiaMemoryBridge,
+    tokenizer: PyrenoiaTokenizer,
     questions: list[str],
     layers: tuple[int, ...],
     device: torch.device,
@@ -136,7 +136,7 @@ def main() -> int:
     paths = load_local_paths()
     assert paths.hf_cache_dir is not None
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = CoreGradTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
+    tokenizer = PyrenoiaTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
 
     sq_train = paths.hf_cache_dir / "rajpurkar/squad_v2/squad_v2/train-00000-of-00001.parquet"
     sq_val = paths.hf_cache_dir / "rajpurkar/squad_v2/squad_v2/validation-00000-of-00001.parquet"
@@ -205,9 +205,9 @@ def main() -> int:
 
     # 2. Extract frozen coregrad-125m hidden states across layer depths
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    base_model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device).eval()
+    base_model = PyrenoiaLM(ModelConfig(**ckpt["model_config"])).to(device).eval()
     base_model.load_state_dict(ckpt["model_state_dict"])
-    bridge = CoreGradMemoryBridge(base_model, MemoryBridgeConfig(freeze_base=True))
+    bridge = PyrenoiaMemoryBridge(base_model, MemoryBridgeConfig(freeze_base=True))
 
     sweep_layers = (3, 6, 9, 12, 15, 18)
     print(f"Extracting frozen coregrad-125m hidden states at layers {sweep_layers}...", flush=True)

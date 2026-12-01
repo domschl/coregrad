@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from coregrad.train.monitor import RunLogger, list_runs, load_run_payload, render_static_report
+from pyrenoia.train.monitor import RunLogger, list_runs, load_run_payload, render_static_report
 
 
 def test_run_logger_and_static_report(tmp_path: Path) -> None:

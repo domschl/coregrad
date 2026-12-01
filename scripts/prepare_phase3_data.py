@@ -15,9 +15,9 @@ import random
 from dataclasses import asdict
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.data.pack import pack_domain_shards
-from coregrad.synthetic import (
+from pyrenoia.config import load_local_paths
+from pyrenoia.data.pack import pack_domain_shards
+from pyrenoia.synthetic import (
     generate_calc_tasks,
     generate_retrieval_tasks,
     iter_glaive_trajectories,
@@ -28,8 +28,8 @@ from coregrad.synthetic import (
     iter_xlam_trajectories,
     load_cached_public_tool_files,
 )
-from coregrad.tokenizer import CoreGradTokenizer
-from coregrad.tools import Turn, render_trajectory
+from pyrenoia.tokenizer import PyrenoiaTokenizer
+from pyrenoia.tools import Turn, render_trajectory
 
 
 def _write_jsonl(path: Path, records: list[dict[str, object]]) -> None:
@@ -147,7 +147,7 @@ def main() -> int:
 
     tok_path = paths.data_dir / "tokenizer" / "tokenizer.json"
     if not args.skip_midtrain_shards and tok_path.exists():
-        tokenizer = CoreGradTokenizer.from_file(tok_path)
+        tokenizer = PyrenoiaTokenizer.from_file(tok_path)
         rendered = (
             render_trajectory([Turn(t["role"], t["content"]) for t in r["turns"]], add_bos=True, add_eos=False)  # type: ignore[index]
             for r in records

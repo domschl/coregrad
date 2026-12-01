@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate any coregrad checkpoint on the locked Phase 5 coregrad-DSL benchmark."""
+"""Evaluate any coregrad checkpoint on the locked Phase 5 pyrenoia-DSL benchmark."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from typing import Any
 
 import torch
 
-from coregrad.config import load_local_paths
-from coregrad.model import load_checkpoint_model_and_tokenizer
-from coregrad.tools import ToolExecutor
-from coregrad.tools.rollout import answer_matches, run_agent_rollout
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import load_checkpoint_model_and_tokenizer
+from pyrenoia.tools import ToolExecutor
+from pyrenoia.tools.rollout import answer_matches, run_agent_rollout
 
 
 def _dsl_answer_matches(final_answer: str, expected: str, level: str) -> bool:
@@ -34,7 +34,7 @@ def _dsl_answer_matches(final_answer: str, expected: str, level: str) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Evaluate checkpoint on locked Phase 5 coregrad-DSL benchmark.")
+    parser = argparse.ArgumentParser(description="Evaluate checkpoint on locked Phase 5 pyrenoia-DSL benchmark.")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--eval-json", type=Path, default=None)
     parser.add_argument("--max-tasks", type=int, default=None)

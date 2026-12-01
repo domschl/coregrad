@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from coregrad.synthetic.logic_gen import (
+from pyrenoia.synthetic.logic_gen import (
     _EVAL_ENTITIES,
     _EVAL_PREDS,
     _TRAIN_ENTITIES,

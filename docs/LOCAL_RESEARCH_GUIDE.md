@@ -16,7 +16,7 @@ Because `coregrad` is designed as a **cognitive core**, its weights do **not** n
 ## 2. Handling Multilingual Libraries
 
 - **Flagship `coregrad-75m-byte v1.0` (Recommended):** Natively supports **9 languages across 6 scripts** (`EN, DE, FR, LA, GRC, AR, SA, BO, ZH`) directly on raw UTF-8 with an **`8,192 B` context window**, pairing seamlessly with `google/embeddinggemma-2` (100+ languages). **Do not** pass `--english-only` when indexing multilingual libraries for `coregrad-75m-byte` — and always enable `--use-embeddinggemma2` for non-spaced scripts (`zh`, `bo`, `sa`) so semantic vectors complement lexical BM25.
-- **Want to adapt to a private corpus or a 10th language?** Because `coregrad-Byte` has no fixed BPE vocabulary, you can either query any library immediately via zero-training RAG (default), or run an optional local continual adaptation pass (see [`docs/ARCHITECTURE.md §4`](ARCHITECTURE.md#4-bring-your-own-languages-guide-training-on-a-custom-base-language-set) and Stage 3.3 in [`plan/project_plan.md`](../plan/project_plan.md)).
+- **Want to adapt to a private corpus or a 10th language?** Because `pyrenoia-Byte` has no fixed BPE vocabulary, you can either query any library immediately via zero-training RAG (default), or run an optional local continual adaptation pass (see [`docs/ARCHITECTURE.md §4`](ARCHITECTURE.md#4-bring-your-own-languages-guide-training-on-a-custom-base-language-set) and Stage 3.3 in [`plan/project_plan.md`](../plan/project_plan.md)).
 - **Legacy English-only BPE checkpoints (`coregrad-125m` / `coregrad-32m-gru`):** If using an older English-only `16k` BPE checkpoint on a mixed-language library, pass `--english-only` alongside an English-summaries directory so non-English full texts are filtered out at index time.
 
 ---
@@ -67,7 +67,7 @@ Interactive commands inside the session:
 - `/search <query>` — test hybrid `EmbeddingGemma 2` + script-aware BM25 search directly
 - `/sources` — inspect full retrieved/cited passages from the last answer
 - `/trace` — toggle showing `<|call|>` tool invocations
-- `/calc <expr>` — run any `coregrad-DSL` expression directly in the sandbox (arithmetic, pipelines, SymPy, `prove(...)`)
+- `/calc <expr>` — run any `pyrenoia-DSL` expression directly in the sandbox (arithmetic, pipelines, SymPy, `prove(...)`)
 - `/examples` — show ready-to-paste multilingual sample queries
 - `/help`, `/quit` (`exit`, `:q`)
 
@@ -136,7 +136,7 @@ All outputs live under gitignored `data/private/<name>/`, `data/index/<name>/`, 
 
 ## 7. Bridging an External Pre-Built Vector Database
 
-If you already maintain an external vector database or personal wiki engine (for example, a system indexing long 3,000-character book chunks), you do **not** need to duplicate your index. Implement `coregrad`'s 3-method [`Retriever`](../src/coregrad/tools/retriever.py) protocol (`search`, `read`, `list_docs`) and use `extract_peak_excerpt(chunk_text, query, max_chars=900)` to trim long external chunks around the highest-relevance span before returning them to `coregrad`'s 2,048-token context window.
+If you already maintain an external vector database or personal wiki engine (for example, a system indexing long 3,000-character book chunks), you do **not** need to duplicate your index. Implement `coregrad`'s 3-method [`Retriever`](../src/pyrenoia/tools/retriever.py) protocol (`search`, `read`, `list_docs`) and use `extract_peak_excerpt(chunk_text, query, max_chars=900)` to trim long external chunks around the highest-relevance span before returning them to `coregrad`'s 2,048-token context window.
 
 ---
 

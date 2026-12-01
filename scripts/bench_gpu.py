@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-from coregrad.model import CoreGradLM, ModelConfig
+from pyrenoia.model import ModelConfig, PyrenoiaLM
 
 
 def estimate_flops_per_token(cfg: ModelConfig, seq_len: int, non_emb_params: int) -> float:
@@ -46,7 +46,7 @@ def run_bench(
         max_seq_len=max(seq_len, 2048),
         activation_checkpointing=activation_ckpt,
     )
-    model = CoreGradLM(cfg).to(device)
+    model = PyrenoiaLM(cfg).to(device)
     total_params = model.num_parameters(non_embedding=False)
     non_emb_params = model.num_parameters(non_embedding=True)
 

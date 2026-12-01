@@ -7,20 +7,20 @@ from pathlib import Path
 
 import torch
 
-from coregrad.data import (
+from pyrenoia.data import (
     MixtureDataLoader,
     clean_text,
     doc_hash_u64,
     is_val_hash,
     pack_domain_shards,
 )
-from coregrad.eval import (
+from pyrenoia.eval import (
     evaluate_completion_probes,
     evaluate_grammar_pairs,
     evaluate_validation_bpb,
 )
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.tokenizer import ALL_SPECIAL_TOKENS, CoreGradTokenizer, train_bpe_tokenizer
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.tokenizer import ALL_SPECIAL_TOKENS, PyrenoiaTokenizer, train_bpe_tokenizer
 
 
 def _make_sample_corpus() -> list[str]:
@@ -37,7 +37,7 @@ def _make_sample_corpus() -> list[str]:
 def test_tokenizer_special_tokens_and_single_digit_splitting(tmp_path: Path) -> None:
     tok_path = tmp_path / "tok.json"
     train_bpe_tokenizer(iter(_make_sample_corpus()), vocab_size=512, output_path=tok_path)
-    reloaded = CoreGradTokenizer.from_file(tok_path)
+    reloaded = PyrenoiaTokenizer.from_file(tok_path)
 
     assert reloaded.vocab_size <= 512
     for idx, sym in enumerate(ALL_SPECIAL_TOKENS):
@@ -129,7 +129,7 @@ def test_pack_loader_and_eval_harness_end_to_end(tmp_path: Path) -> None:
         n_kv_heads=2,
         d_ff=128,
     )
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     device = torch.device("cpu")
 
     bpb_res = evaluate_validation_bpb(

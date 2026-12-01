@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 4 (Phase 5.3A) WSD Trainer for coregrad-Byte (H-Net Dynamic UTF-8 Patching + Outer GRU)."""
+"""Gate 4 (Phase 5.3A) WSD Trainer for pyrenoia-Byte (H-Net Dynamic UTF-8 Patching + Outer GRU)."""
 
 from __future__ import annotations
 
@@ -12,21 +12,21 @@ from pathlib import Path
 
 import torch
 
-from coregrad.config import REPO_ROOT, load_local_paths
-from coregrad.data import MixtureDataLoader
-from coregrad.eval import (
+from pyrenoia.config import REPO_ROOT, load_local_paths
+from pyrenoia.data import MixtureDataLoader
+from pyrenoia.eval import (
     evaluate_completion_probes,
     evaluate_grammar_pairs,
     evaluate_validation_bpb,
     run_qualitative_suite,
     summarize_bpb,
 )
-from coregrad.model.hnet import CoreGradByteLM, HNetConfig
-from coregrad.tokenizer.byte_tok import ByteTokenizer
-from coregrad.train.monitor import RunLogger
-from coregrad.train.optim import build_optimizer
-from coregrad.train.schedule import wsd_lr
-from coregrad.train.trainer import _PackedSFTCycle
+from pyrenoia.model.hnet import HNetConfig, PyrenoiaByteLM
+from pyrenoia.tokenizer.byte_tok import ByteTokenizer
+from pyrenoia.train.monitor import RunLogger
+from pyrenoia.train.optim import build_optimizer
+from pyrenoia.train.schedule import wsd_lr
+from pyrenoia.train.trainer import _PackedSFTCycle
 
 _CHUNK_PROBES = (
     "The quick brown fox jumps over the lazy dog.",
@@ -79,7 +79,7 @@ def _mean_rep4(sample_list: list[dict[str, str]]) -> float:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train coregrad-Byte (H-Net + Outer GRU) on UTF-8 byte shards.")
+    parser = argparse.ArgumentParser(description="Train pyrenoia-Byte (H-Net + Outer GRU) on UTF-8 byte shards.")
     parser.add_argument("--model-config", type=Path, default=Path("configs/model_32m_hnet_gru.yaml"))
     parser.add_argument("--run-name", type=str, default="gate4_32m_hnet_gru_1.2gb")
     parser.add_argument("--total-bytes", type=int, default=1_200_000_000, help="Total UTF-8 bytes (~300M BPE tok)")
@@ -140,7 +140,7 @@ def main() -> int:
         max_seq_len=max(args.seq_len, 4096),
         target_bits_per_chunk=args.target_bits_per_chunk,
     )
-    model = CoreGradByteLM(mcfg).to(dev)
+    model = PyrenoiaByteLM(mcfg).to(dev)
     raw_enc = list(model.enc_blocks)
     raw_core = list(model.core_blocks)
     raw_dec = list(model.dec_blocks)

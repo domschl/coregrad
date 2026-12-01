@@ -33,7 +33,7 @@ A consumer Ada Lovelace RTX 4070 Ti has ~80 TFLOPS dense BF16 peak (with FP32 ac
 ---
 
 ## Chapter 2 — Tokenizer Design for Tiny Models *(Phases 1–5.2 Baseline → Superseded by Chapter 10 `coregrad-Byte`)*
-**Code:** [`src/coregrad/tokenizer/bpe.py`](../src/coregrad/tokenizer/bpe.py) · [`special_tokens.py`](../src/coregrad/tokenizer/special_tokens.py) · [`scripts/train_tokenizer.py`](../scripts/train_tokenizer.py)
+**Code:** [`src/pyrenoia/tokenizer/bpe.py`](../src/pyrenoia/tokenizer/bpe.py) · [`special_tokens.py`](../src/pyrenoia/tokenizer/special_tokens.py) · [`scripts/train_tokenizer.py`](../scripts/train_tokenizer.py)
 
 > **Progression Note:** Chapters 2–7 document the `16k` BPE baseline that validated Gates 1–3 and `coregrad-DSL` in English. In Phase 5.3 ([Chapter 10](#chapter-10--beyond-bpe-self-learned-utf-8-dynamic-patching-h-net--multilingual-capacity-scaling) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)), we replaced fixed BPE entirely with **raw UTF-8 H-Net dynamic patching (`V=288`)**, eliminating the multilingual vocabulary tax while matching or beating our best BPE checkpoints.
 
@@ -64,11 +64,11 @@ We trained both 16k and 32k byte-level BPE tokenizers on 160 MB of balanced publ
 ---
 
 ## Chapter 3 — Data Curation, Deduplication & Tokenizer-Agnostic BPB
-**Code:** [`src/coregrad/data/sources.py`](../src/coregrad/data/sources.py) · [`pack.py`](../src/coregrad/data/pack.py) · [`loader.py`](../src/coregrad/data/loader.py) · [`src/coregrad/eval/bpb.py`](../src/coregrad/eval/bpb.py)
+**Code:** [`src/pyrenoia/data/sources.py`](../src/pyrenoia/data/sources.py) · [`pack.py`](../src/pyrenoia/data/pack.py) · [`loader.py`](../src/pyrenoia/data/loader.py) · [`src/pyrenoia/eval/bpb.py`](../src/pyrenoia/eval/bpb.py)
 
 ### Key Design Choices
 1. **Quality over Volume:** Mixing `fineweb-edu` (45%), `cosmopedia` textbooks (25%), `starcoderdata` (17%), and `finemath` (13%) packs dramatically more reasoning structure per token than raw web crawls.
-2. **Separate Domain Shards + Dynamic Mixture Loader:** Instead of baking one fixed mixture into giant files, each domain is packed into its own memory-mapped `uint16` shards (`data/shards/<domain>/*.bin`). [`MixtureDataLoader`](../src/coregrad/data/loader.py) mixes domains dynamically at runtime — letting you adjust domain weights for annealing or ablations in 1 second without re-tokenizing.
+2. **Separate Domain Shards + Dynamic Mixture Loader:** Instead of baking one fixed mixture into giant files, each domain is packed into its own memory-mapped `uint16` shards (`data/shards/<domain>/*.bin`). [`MixtureDataLoader`](../src/pyrenoia/data/loader.py) mixes domains dynamically at runtime — letting you adjust domain weights for annealing or ablations in 1 second without re-tokenizing.
 3. **Zero Train/Val Leakage:** Validation hold-out is decided by a deterministic 64-bit `blake2b` hash of each normalized document *after* exact deduplication.
 4. **Why Bits-Per-Byte (BPB) Instead of Raw Loss?** Cross-entropy loss in nats/token depends on vocabulary size (a 4k vocab looks artificially "lower loss per token" than a 32k vocab because it predicts shorter pieces!). Converting to **BPB**:
    $$\text{BPB} = \frac{\mathcal{L}_{\text{nats}}}{\ln(2) \cdot \text{bytes\_per\_token}}$$
@@ -79,9 +79,9 @@ We trained both 16k and 32k byte-level BPE tokenizers on 160 MB of balanced publ
 ---
 
 ## Chapter 4 — Modern Compact Transformer Architecture
-**Code:** [`src/coregrad/model/transformer.py`](../src/coregrad/model/transformer.py) (~250 lines)
+**Code:** [`src/pyrenoia/model/transformer.py`](../src/pyrenoia/model/transformer.py) (~250 lines)
 
-Every line of `CoreGradLM` reflects lessons from post-2023 LLM engineering:
+Every line of `PyrenoiaLM` reflects lessons from post-2023 LLM engineering:
 - **Pre-RMSNorm (`F.rms_norm`):** Faster and simpler than LayerNorm (no mean subtraction or bias).
 - **QK-Norm:** Applies RMSNorm to `Q` and `K` per head before dot-product attention — completely eliminates attention-logit blowup, letting us train stably with aggressive learning rates.
 - **RoPE (Rotary Position Embeddings):** Encodes relative position via complex rotations in `Q`/`K`, enabling clean context extension later.
@@ -95,7 +95,7 @@ Every line of `CoreGradLM` reflects lessons from post-2023 LLM engineering:
 ---
 
 ## Chapter 5 — Muon Optimizer & WSD Learning-Rate Schedule
-**Code:** [`src/coregrad/train/optim.py`](../src/coregrad/train/optim.py) · [`schedule.py`](../src/coregrad/train/schedule.py) · [`trainer.py`](../src/coregrad/train/trainer.py)
+**Code:** [`src/pyrenoia/train/optim.py`](../src/pyrenoia/train/optim.py) · [`schedule.py`](../src/pyrenoia/train/schedule.py) · [`trainer.py`](../src/pyrenoia/train/trainer.py)
 
 ### Why Muon Beat AdamW in Our Controlled A/B Test
 **Muon** applies Nesterov momentum followed by a 5-step quintic **Newton-Schulz orthogonalization** to 2D hidden weight matrices (keeping fused AdamW for embeddings and 1D norms). Intuitively, standard SGD/Adam updates are often dominated by a few high-variance singular directions; orthogonalizing the update matrix spreads learning evenly across all feature directions.
@@ -124,7 +124,7 @@ With a classic cosine schedule, you must commit to `total_tokens` upfront — ex
 ---
 
 ## Chapter 6 — Tool Protocol, Safe Sandboxing & Synthetic Environments
-**Code:** [`src/coregrad/tools/`](../src/coregrad/tools/) · [`src/coregrad/synthetic/`](../src/coregrad/synthetic/)
+**Code:** [`src/pyrenoia/tools/`](../src/pyrenoia/tools/) · [`src/pyrenoia/synthetic/`](../src/pyrenoia/synthetic/)
 
 ### Narrow DSL over Arbitrary Deep JSON
 A 125M model can become rock-solid on a **small, unambiguous 4-tool grammar**:
@@ -132,21 +132,21 @@ A 125M model can become rock-solid on a **small, unambiguous 4-tool grammar**:
 - Parsed strictly via Python's `ast.parse(..., mode="eval")` (zero `eval()` injection risk!) and wrapped in native special tokens (`<|think|>`, `<|call|>`, `<|result|>`, `<|cite|>`).
 
 ### Why Fictional-World Synthetic Data Matters
-If you test RAG on real Wikipedia facts (e.g., *"When was the Eiffel Tower built?"*), you cannot tell whether the model retrieved the fact or memorized it during pretraining. [`retrieval_gen.py`](../src/coregrad/synthetic/retrieval_gen.py) generates **procedural fictional libraries** with **strictly disjoint train and eval entity vocabularies** — forcing 0% parametric memorization and proving genuine 1-hop, 2-hop, retrieval+`calc`, and abstention capability!
+If you test RAG on real Wikipedia facts (e.g., *"When was the Eiffel Tower built?"*), you cannot tell whether the model retrieved the fact or memorized it during pretraining. [`retrieval_gen.py`](../src/pyrenoia/synthetic/retrieval_gen.py) generates **procedural fictional libraries** with **strictly disjoint train and eval entity vocabularies** — forcing 0% parametric memorization and proving genuine 1-hop, 2-hop, retrieval+`calc`, and abstention capability!
 
 - **Further Study:** *ReAct* (`arXiv:2210.03629`); *Toolformer* (`arXiv:2302.04761`).
 
 ---
 
 ## Chapter 7 — Packed Masked SFT & Verifiable RL (GRPO)
-**Code:** [`src/coregrad/train/sft.py`](../src/coregrad/train/sft.py) · [`src/coregrad/train/grpo.py`](../src/coregrad/train/grpo.py) · [`src/coregrad/tools/rollout.py`](../src/coregrad/tools/rollout.py)
+**Code:** [`src/pyrenoia/train/sft.py`](../src/pyrenoia/train/sft.py) · [`src/pyrenoia/train/grpo.py`](../src/pyrenoia/train/grpo.py) · [`src/pyrenoia/tools/rollout.py`](../src/pyrenoia/tools/rollout.py)
 
 ### Two Critical SFT Engineering Details
 1. **Strict Target Masking (`-100`):** During SFT, loss is computed **only** on assistant-generated tokens (`<|think|>`, `<|call|>`, final text, `<|eos|>`). Prompt (`<|system|>`, `<|user|>`) and tool output (`<|result|>`) tokens are masked to `-100` so the model never learns to hallucinate fake `<|result|>` blocks.
 2. **Sequence Packing (3× Speedup):** Our 153k SFT trajectories have a median length of 267 tokens (mean 520). Padding each to 2,048 wastes ~75% of GPU compute. Packing multiple conversations per row (with `bos` masked to `-100` at every boundary) cuts 2 full epochs from ~4 hours to **~50 minutes** on an RTX 4070 Ti.
 
 ### Verifiable RL (GRPO / RLVR) Without a Reward Model
-In [`grpo.py`](../src/coregrad/train/grpo.py), the model generates $G$ live multi-turn rollouts per task interacting with real `ToolExecutor` calls. Rewards are 100% programmatic:
+In [`grpo.py`](../src/pyrenoia/train/grpo.py), the model generates $G$ live multi-turn rollouts per task interacting with real `ToolExecutor` calls. Rewards are 100% programmatic:
 - `+0.2` valid tool syntax & execution, `+0.5` exact answer or calibrated abstention, `+0.2` valid grounded citation, `-0.5` hallucinated citation.
 Group-normalized advantages + PPO clipping + KL anchor optimize multi-step tool control directly.
 
@@ -195,7 +195,7 @@ Running online GRPO (`group_size=6`, 200 steps, ~18 min on RTX 4070 Ti) directly
 ---
 
 ## Chapter 8 — Hybrid Retrieval (`EmbeddingGemma 2` + SQLite FTS5 BM25)
-**Code:** [`src/coregrad/tools/retriever.py`](../src/coregrad/tools/retriever.py) · [`src/coregrad/app/cli.py`](../src/coregrad/app/cli.py)
+**Code:** [`src/pyrenoia/tools/retriever.py`](../src/pyrenoia/tools/retriever.py) · [`src/pyrenoia/app/cli.py`](../src/pyrenoia/app/cli.py)
 
 ### Why Hybrid Beats Either Alone
 - **Dense Semantic Vectors (`google/embeddinggemma-2`, Apache-2.0, MRL 256d):** Understands paraphrases and conceptual queries (*"monetary crisis"* matching *"currency collapse"*). Loading only the ~270M text backbone takes ~550 MB BF16.
@@ -216,19 +216,19 @@ All Phase 4 & 5.1–5.2 experiments are documented in full in [`docs/EXPERIMENTS
 ---
 
 ## Chapter 10 — Beyond BPE: Self-Learned UTF-8 Dynamic Patching (H-Net) & Multilingual Capacity Scaling
-**Code:** [`src/coregrad/model/hnet.py`](../src/coregrad/model/hnet.py) · [`src/coregrad/tokenizer/byte_tok.py`](../src/coregrad/tokenizer/byte_tok.py) · [`scripts/train_byte.py`](../scripts/train_byte.py) · **Full Diagram:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)
+**Code:** [`src/pyrenoia/model/hnet.py`](../src/pyrenoia/model/hnet.py) · [`src/pyrenoia/tokenizer/byte_tok.py`](../src/pyrenoia/tokenizer/byte_tok.py) · [`scripts/train_byte.py`](../scripts/train_byte.py) · **Full Diagram:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ### 10.1 Why BPE Creates a Multilingual Usability Trap
 Once a `~25M` non-embedding `2+4×3+2` Outer GRU trunk proves sufficient as a cognitive core, the natural next step is supporting **real-world multilingual libraries**. However, subword BPE tokenizers impose two severe constraints:
 1. **The "Uncanny Valley" of Fixed Vocabularies:** Any fixed multilingual BPE between *one language* and *all languages* still misses the specific languages real users need (e.g., Polish, Finnish, Czech, Hebrew, Korean, Tibetan, Sanskrit). Expanding a BPE vocabulary later requires resizing the embedding matrix and **retraining from scratch**.
 2. **Massive Embedding Tax & Boundary Aliasing:** Covering 6–8 writing systems with BPE consumes `33M–67M` parameters just in the `65k–131k` embedding/softmax table (larger than the entire reasoning trunk!), while space-sensitive byte-level BPE splits identical identifiers differently after operators (`"treldon->plendor"` vs `" treldon -> plendor"`).
 
-### 10.2 Why Fixed-Stride Byte Compression Fails — and How `CoreGradByteLM` Solves It
+### 10.2 Why Fixed-Stride Byte Compression Fails — and How `PyrenoiaByteLM` Solves It
 Naive raw-UTF-8 byte models lose `~4×` effective context length (`2,048` bytes ≈ only `~500` tokens), while **fixed-stride 1D convolutions** (e.g., stride-4 chunking) suffer from **phase-shift aliasing** (shifting input by 1 byte scrambles every 4-byte chunk) and non-autoregressive decompression blur.
 
 Modern dynamic patching architectures solve both problems:
 - **BLT (Byte Latent Transformer, Meta AI 2024):** Uses a small frozen byte LM's next-byte entropy spikes $H(b_t \mid b_{<t})$ to start variable-length patches dynamically (~4.5–6 bytes/patch).
-- **H-Net + Outer-GRU (`CoreGradByteLM`, building on Hwang, Wang & Gu 2025):** Eliminates the frozen entropy model and learns chunk boundaries **100% end-to-end via gradients** (see full diagram in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)):
+- **H-Net + Outer-GRU (`PyrenoiaByteLM`, building on Hwang, Wang & Gu 2025):** Eliminates the frozen entropy model and learns chunk boundaries **100% end-to-end via gradients** (see full diagram in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)):
   1. **Raw UTF-8 + 32 Protocol Tokens (`V=288`) & Residual-Init Causal `Conv1d(k=4)`:** Reads raw UTF-8 bytes (`0..255`) + `32` special protocol slots (`256..287`) = **`288` total vocab (`0.26M` tied emb params at `d=896`, only `0.35%` of the model)**. A lightweight residual-scaled causal depthwise `Conv1d(k=4)` fuses 2–4 byte UTF-8 multi-byte characters natively before local attention.
   2. **Local Byte Encoder (`2` sliding-window causal layers, `W=256`, `FlexAttention`, uniform `d_byte == d_core`):** Runs in $O(L \cdot W)$ time with QK-Norm, GQA, and SwiGLU. Keeping `d_byte == d_core` avoids projection bottlenecks and enables **free zero-shot `4,096 B → 8,192 B` context extrapolation**.
   3. **Cosine-Similarity Boundary Router + Entropy-Adaptive Constant-Bits/Chunk Loss:** Computes $p_t = \frac{1}{2}\left(1 - \frac{q_t^\top k_{t-1}}{\|q_t\|\|k_{t-1}\|}\right)$ between consecutive byte states (`p_0 = 1`), emitting a discrete boundary $b_t = \mathbb{1}[p_t \ge 0.5]$ whenever semantics shift. On unmasked pretraining replay, our **Entropy-Adaptive** ratio target $N_{\text{target}}(\text{seq}) = \mathrm{clamp}(5.8 / \mathrm{BPB}_{\text{seq}}, 2.5, 10.0)$ (0 extra params!) equalizes information density across wildly different UTF-8 scripts (`bo = 6.05 B/chk`, `zh = 2.54 B/chk`, `4.08–4.84 Bits/Chunk` across 7 scripts) with zero throughput penalty, while an SFT-mask guard keeps assistant-masked trajectories on crisp `target_ratio = 4.5`. `chunk_bucket = 64` + train-only `--compile-blocks` adds `+40–51%` speed and cuts VRAM `−2–3 GB`.

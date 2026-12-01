@@ -21,11 +21,11 @@ from typing import Any
 import pyarrow.parquet as pq
 import torch
 
-from coregrad.config import load_local_paths
-from coregrad.model import CoreGradByteLM, CoreGradLM, load_checkpoint_model_and_tokenizer
-from coregrad.tokenizer import ByteTokenizer, CoreGradTokenizer
-from coregrad.tools import Document, InMemoryBM25Retriever, ToolExecutor
-from coregrad.tools.rollout import answer_matches, run_agent_rollout
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import PyrenoiaByteLM, PyrenoiaLM, load_checkpoint_model_and_tokenizer
+from pyrenoia.tokenizer import ByteTokenizer, PyrenoiaTokenizer
+from pyrenoia.tools import Document, InMemoryBM25Retriever, ToolExecutor
+from pyrenoia.tools.rollout import answer_matches, run_agent_rollout
 
 _CHAT_PROMPTS = (
     "Hello! How are you doing today?",
@@ -44,8 +44,8 @@ def _extract_gsm8k_answer(ans_field: str) -> str:
 
 
 def evaluate_ood(
-    model: CoreGradLM | CoreGradByteLM,
-    tokenizer: CoreGradTokenizer | ByteTokenizer,
+    model: PyrenoiaLM | PyrenoiaByteLM,
+    tokenizer: PyrenoiaTokenizer | ByteTokenizer,
     hf_cache_dir: Path,
     device: torch.device,
     *,

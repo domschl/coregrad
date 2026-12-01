@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from coregrad.train.grpo import GRPOConfig, train_grpo
+from pyrenoia.train.grpo import GRPOConfig, train_grpo
 
 
 def main() -> int:

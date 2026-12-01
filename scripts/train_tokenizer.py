@@ -8,9 +8,9 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.data.sources import iter_parquet_texts, load_pretrain_specs
-from coregrad.tokenizer import measure_fertility, train_bpe_tokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.data.sources import iter_parquet_texts, load_pretrain_specs
+from pyrenoia.tokenizer import measure_fertility, train_bpe_tokenizer
 
 TOOL_PROTOCOL_SAMPLES = [
     (

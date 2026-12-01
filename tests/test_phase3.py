@@ -10,12 +10,12 @@ import numpy as np
 import pytest
 import torch
 
-from coregrad.eval.gate2 import evaluate_gate2
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.synthetic import convert_gsm8k_row, generate_calc_tasks, generate_retrieval_tasks
-from coregrad.synthetic.retrieval_gen import EVAL_SURNAMES, TRAIN_SURNAMES
-from coregrad.tokenizer import train_bpe_tokenizer
-from coregrad.tools import (
+from pyrenoia.eval.gate2 import evaluate_gate2
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.synthetic import convert_gsm8k_row, generate_calc_tasks, generate_retrieval_tasks
+from pyrenoia.synthetic.retrieval_gen import EVAL_SURNAMES, TRAIN_SURNAMES
+from pyrenoia.tokenizer import train_bpe_tokenizer
+from pyrenoia.tools import (
     HybridMarkdownIndex,
     InMemoryBM25Retriever,
     ToolExecutor,
@@ -27,9 +27,9 @@ from coregrad.tools import (
     safe_calc,
     validate_tool_call,
 )
-from coregrad.tools.rollout import RolloutTrace, answer_matches, score_rollout_reward
-from coregrad.train.grpo import GRPOConfig, train_grpo
-from coregrad.train.sft import SFTConfig, train_sft
+from pyrenoia.tools.rollout import RolloutTrace, answer_matches, score_rollout_reward
+from pyrenoia.train.grpo import GRPOConfig, train_grpo
+from pyrenoia.train.sft import SFTConfig, train_sft
 
 
 class _MockEmbedder:
@@ -206,7 +206,7 @@ def test_reward_scoring_and_cpu_sft_grpo_gate2_pipeline(tmp_path: Path) -> None:
         n_kv_heads=2,
         d_ff=64,
     )
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     base_ckpt = tmp_path / "base.pt"
     torch.save({"model_config": asdict(cfg), "model_state_dict": model.state_dict()}, base_ckpt)
 
@@ -290,7 +290,7 @@ def test_reward_scoring_and_cpu_sft_grpo_gate2_pipeline(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     loaded = torch.load(grpo_run / "best.pt", map_location="cpu", weights_only=False)
-    eval_model = CoreGradLM(ModelConfig(**loaded["model_config"]))
+    eval_model = PyrenoiaLM(ModelConfig(**loaded["model_config"]))
     eval_model.load_state_dict(loaded["model_state_dict"])
     rep = evaluate_gate2(eval_model, tok, eval_path, device=torch.device("cpu"), max_new_tokens_per_turn=12)
     assert rep["calc_total"] == 2

@@ -20,9 +20,9 @@ import pyarrow.parquet as pq
 from huggingface_hub import HfApi, HfFileSystem
 from huggingface_hub.utils import HfHubHTTPError
 
-from coregrad.config import load_local_paths
-from coregrad.data.sources import clean_text, doc_hash_u64, is_val_hash
-from coregrad.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.data.sources import clean_text, doc_hash_u64, is_val_hash
+from pyrenoia.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
 
 DEFAULT_LANGS: dict[str, str] = {
     "de": "deu_Latn",

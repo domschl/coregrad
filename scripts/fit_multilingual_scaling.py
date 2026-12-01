@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from coregrad.config import load_local_paths
+from pyrenoia.config import load_local_paths
 
 GRID_SIZES = [
     ("15m", 14.14),

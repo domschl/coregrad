@@ -26,10 +26,10 @@ import pyarrow.parquet as pq
 import torch
 import torch.nn.functional as F
 
-from coregrad.config import load_local_paths
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.model.memory_bridge import encode_kv_passage, forward_with_kv_bank
-from coregrad.tokenizer import CoreGradTokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.model.memory_bridge import encode_kv_passage, forward_with_kv_bank
+from pyrenoia.tokenizer import PyrenoiaTokenizer
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -74,8 +74,8 @@ def _concat_kv(
 
 @torch.no_grad()
 def _generate_kv(
-    model: CoreGradLM,
-    tokenizer: CoreGradTokenizer,
+    model: PyrenoiaLM,
+    tokenizer: PyrenoiaTokenizer,
     prompt_ids: list[int],
     kv_bank: list[tuple[torch.Tensor, torch.Tensor]] | None,
     device: torch.device,
@@ -98,8 +98,8 @@ def _generate_kv(
 
 @torch.no_grad()
 def eval_kv_condition(
-    model: CoreGradLM,
-    tokenizer: CoreGradTokenizer,
+    model: PyrenoiaLM,
+    tokenizer: PyrenoiaTokenizer,
     val_raw: list[tuple[str, list[str], int]],
     kv_cache: list[list[tuple[torch.Tensor, torch.Tensor]]],
     device: torch.device,
@@ -182,8 +182,8 @@ def eval_kv_condition(
 
 @torch.no_grad()
 def eval_joint_text_k(
-    model: CoreGradLM,
-    tokenizer: CoreGradTokenizer,
+    model: PyrenoiaLM,
+    tokenizer: PyrenoiaTokenizer,
     val_passages: list[str],
     val_raw: list[tuple[str, list[str], int]],
     device: torch.device,
@@ -266,7 +266,7 @@ def main() -> int:
     paths = load_local_paths()
     assert paths.hf_cache_dir is not None
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = CoreGradTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
+    tokenizer = PyrenoiaTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
     sq_val = paths.hf_cache_dir / "rajpurkar/squad_v2/squad_v2/validation-00000-of-00001.parquet"
 
     # Match exact val split sampling seed as run_phase4b_bridge.py (after train shuffle)
@@ -304,7 +304,7 @@ def main() -> int:
         val_raw.append((q, ans_list, pidx))
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device).eval()
+    model = PyrenoiaLM(ModelConfig(**ckpt["model_config"])).to(device).eval()
     model.load_state_dict(ckpt["model_state_dict"])
 
     print(

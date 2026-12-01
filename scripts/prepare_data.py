@@ -9,10 +9,10 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.data.pack import pack_domain_shards
-from coregrad.data.sources import iter_parquet_texts, load_pretrain_specs
-from coregrad.tokenizer import CoreGradTokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.data.pack import pack_domain_shards
+from pyrenoia.data.sources import iter_parquet_texts, load_pretrain_specs
+from pyrenoia.tokenizer import PyrenoiaTokenizer
 
 # Default Phase 1 token targets (~6.7B unique tokens total across 4 high-signal English/code/math domains)
 DEFAULT_TRAIN_TARGETS: dict[str, int] = {
@@ -43,7 +43,7 @@ def main() -> int:
     out_dir = args.out_dir or (paths.data_dir / "shards")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = CoreGradTokenizer.from_file(tok_path)
+    tokenizer = PyrenoiaTokenizer.from_file(tok_path)
     specs = load_pretrain_specs(domains=args.domains)
     global_seen: set[int] = set()
 

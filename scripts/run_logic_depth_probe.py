@@ -24,11 +24,11 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from coregrad.config import load_local_paths
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.synthetic.logic_gen import VerifiableLogicTask, generate_logic_tasks
-from coregrad.tokenizer import CoreGradTokenizer
-from coregrad.tokenizer.special_tokens import (
+from pyrenoia.config import load_local_paths
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.synthetic.logic_gen import VerifiableLogicTask, generate_logic_tasks
+from pyrenoia.tokenizer import PyrenoiaTokenizer
+from pyrenoia.tokenizer.special_tokens import (
     ASSISTANT_END,
     CALL_END,
     RESULT_END,
@@ -38,8 +38,8 @@ from coregrad.tokenizer.special_tokens import (
     USER_END,
     USER_START,
 )
-from coregrad.tools.executor import ToolExecutor
-from coregrad.tools.protocol import (
+from pyrenoia.tools.executor import ToolExecutor
+from pyrenoia.tools.protocol import (
     DEFAULT_SYSTEM_PROMPT,
     encode_masked_trajectory,
     extract_tool_calls,
@@ -75,8 +75,8 @@ def _collate_masked(
 
 @torch.no_grad()
 def _eval_depth_tasks(
-    model: CoreGradLM,
-    tokenizer: CoreGradTokenizer,
+    model: PyrenoiaLM,
+    tokenizer: PyrenoiaTokenizer,
     tasks: list[VerifiableLogicTask],
     device: torch.device,
     *,
@@ -165,9 +165,9 @@ def main() -> int:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-    tokenizer = CoreGradTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
+    tokenizer = PyrenoiaTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    model = CoreGradLM(ModelConfig(**ckpt["model_config"])).to(device)
+    model = PyrenoiaLM(ModelConfig(**ckpt["model_config"])).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
 
     use_cot = args.mode in ("cot", "lot")

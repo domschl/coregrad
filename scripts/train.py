@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from coregrad.train import TrainConfig, train_pretrain
+from pyrenoia.train import TrainConfig, train_pretrain
 
 
 def main() -> int:

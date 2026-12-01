@@ -14,15 +14,15 @@ from pathlib import Path
 
 import numpy as np
 
-from coregrad.config import load_local_paths
-from coregrad.tokenizer import CoreGradTokenizer
-from coregrad.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
+from pyrenoia.config import load_local_paths
+from pyrenoia.tokenizer import PyrenoiaTokenizer
+from pyrenoia.tokenizer.byte_tok import BYTE_VOCAB_SIZE, ByteTokenizer
 
 
 def _convert_split(
     src_domain_dir: Path,
     shard_names: list[str],
-    bpe_tok: CoreGradTokenizer,
+    bpe_tok: PyrenoiaTokenizer,
     byte_tok: ByteTokenizer,
     out_file: Path,
     max_bytes: int | None,
@@ -102,7 +102,7 @@ def main() -> int:
     dst_root = paths.data_dir / "byte_shards"
     dst_root.mkdir(parents=True, exist_ok=True)
 
-    bpe_tok = CoreGradTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
+    bpe_tok = PyrenoiaTokenizer.from_file(paths.data_dir / "tokenizer" / "tokenizer.json")
     byte_tok = ByteTokenizer()
     src_manifest = json.loads((src_root / "manifest.json").read_text(encoding="utf-8"))
 

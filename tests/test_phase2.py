@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 import torch
 
-from coregrad.data import pack_domain_shards
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.tokenizer import train_bpe_tokenizer
-from coregrad.train import TrainConfig, build_optimizer, train_pretrain, wsd_lr
-from coregrad.train.monitor import load_run_payload
+from pyrenoia.data import pack_domain_shards
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.tokenizer import train_bpe_tokenizer
+from pyrenoia.train import TrainConfig, build_optimizer, train_pretrain, wsd_lr
+from pyrenoia.train.monitor import load_run_payload
 
 
 def test_wsd_schedule_phases() -> None:
@@ -38,7 +38,7 @@ def test_optimizer_reduces_loss(opt_type: str) -> None:
         n_kv_heads=2,
         d_ff=128,
     )
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     opt = build_optimizer(model, optimizer_type=opt_type, lr=3e-3, muon_lr=0.02, use_fused=False)
 
     x = torch.randint(0, 128, (4, 16))

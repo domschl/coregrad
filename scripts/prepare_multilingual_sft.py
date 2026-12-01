@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build Phase 5.3B Stage 2 multilingual + Phase 5 SFT dataset (data/phase5_byte/sft/).
 
-Combines all 193,250 Phase 5 English tool/retrieval/chat/coregrad-DSL trajectories with
+Combines all 193,250 Phase 5 English tool/retrieval/chat/pyrenoia-DSL trajectories with
 16,000 programmatically verified localized tool-use & grounded-retrieval trajectories across
 the 8 non-English Stage 1 languages (de, fr, la, grc, ar, sa, bo, zh), teaching the
-cognitive core to invoke universal ASCII calc(...)/coregrad-DSL/search(...) from any script
+cognitive core to invoke universal ASCII calc(...)/pyrenoia-DSL/search(...) from any script
 and answer + cite in the user's language.
 """
 
@@ -16,14 +16,14 @@ import random
 import re
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.tokenizer.special_tokens import CITE_END, CITE_START
-from coregrad.tools import (
+from pyrenoia.config import load_local_paths
+from pyrenoia.tokenizer.special_tokens import CITE_END, CITE_START
+from pyrenoia.tools import (
     DEFAULT_SYSTEM_PROMPT,
     Turn,
     format_tool_call,
 )
-from coregrad.tools.dsl import safe_dsl as eval_dsl
+from pyrenoia.tools.dsl import safe_dsl as eval_dsl
 
 # Language templates: (calc_arith, calc_sum_range, calc_solve, search_q, answer_fmt, abstain_fmt)
 _LANG_TEMPLATES: dict[str, dict[str, str]] = {
@@ -153,7 +153,7 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             turns.append(Turn("result", str(val)))
             turns.append(Turn("assistant", tpl["ans"].format(val=val)))
         elif kind == 1:
-            # coregrad-DSL pipeline: 1..n |> sum
+            # pyrenoia-DSL pipeline: 1..n |> sum
             n = rng.randint(10, 250)
             expr = f"1..{n} |> sum"
             val = eval_dsl(expr)
@@ -162,7 +162,7 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
             turns.append(Turn("result", str(val)))
             turns.append(Turn("assistant", tpl["ans"].format(val=val)))
         elif kind == 2:
-            # coregrad-DSL SymPy solve(...)
+            # pyrenoia-DSL SymPy solve(...)
             a = rng.randint(2, 19)
             x_true = rng.randint(2, 45)
             b = rng.randint(1, 80)

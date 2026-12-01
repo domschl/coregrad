@@ -10,16 +10,16 @@ from pathlib import Path
 
 import torch
 
-from coregrad.config import load_local_paths
-from coregrad.eval import (
+from pyrenoia.config import load_local_paths
+from pyrenoia.eval import (
     evaluate_completion_probes,
     evaluate_grammar_pairs,
     evaluate_validation_bpb,
     run_qualitative_suite,
     summarize_bpb,
 )
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.tokenizer import CoreGradTokenizer
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.tokenizer import PyrenoiaTokenizer
 
 
 def main() -> int:
@@ -40,16 +40,16 @@ def main() -> int:
     shards_dir = args.shards_dir or (paths.data_dir / "shards")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    tokenizer = CoreGradTokenizer.from_file(tok_path)
+    tokenizer = PyrenoiaTokenizer.from_file(tok_path)
     if args.checkpoint is not None:
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
         cfg = ModelConfig(**ckpt["model_config"])
-        model = CoreGradLM(cfg)
+        model = PyrenoiaLM(cfg)
         model.load_state_dict(ckpt["model_state_dict"])
         tag = args.checkpoint.stem
     else:
         cfg = ModelConfig.from_yaml(args.config, vocab_size=tokenizer.vocab_size)
-        model = CoreGradLM(cfg)
+        model = PyrenoiaLM(cfg)
         tag = f"{cfg.name}_random_init"
 
     model = model.to(device)

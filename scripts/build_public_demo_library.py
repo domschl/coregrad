@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from coregrad.app.demo import build_multilingual_demo_library
-from coregrad.config import load_local_paths
+from pyrenoia.app.demo import build_multilingual_demo_library
+from pyrenoia.config import load_local_paths
 
 
 def _slugify(title: str) -> str:

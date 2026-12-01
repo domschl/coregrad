@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from coregrad.config import load_local_paths
-from coregrad.train.monitor import list_runs, load_run_payload, render_static_report, serve_monitor
+from pyrenoia.config import load_local_paths
+from pyrenoia.train.monitor import list_runs, load_run_payload, render_static_report, serve_monitor
 
 
 def print_cli_summary(runs_dir: Path, run_name: str | None) -> int:

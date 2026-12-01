@@ -6,9 +6,9 @@ from pathlib import Path
 
 import torch
 
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.model.memory_bridge import encode_kv_passage, forward_with_kv_bank
-from coregrad.train.optim import build_optimizer
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.model.memory_bridge import encode_kv_passage, forward_with_kv_bank
+from pyrenoia.train.optim import build_optimizer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,9 +23,9 @@ def test_25m_configs_are_iso_parameter_and_valid() -> None:
     assert cfg_l14.effective_layers == 14
 
     with torch.device("meta"):
-        p_dense = CoreGradLM(cfg_dense).num_parameters()
-        p_l12 = CoreGradLM(cfg_l12).num_parameters()
-        p_l14 = CoreGradLM(cfg_l14).num_parameters()
+        p_dense = PyrenoiaLM(cfg_dense).num_parameters()
+        p_l12 = PyrenoiaLM(cfg_l12).num_parameters()
+        p_l14 = PyrenoiaLM(cfg_l14).num_parameters()
 
     assert 24_000_000 <= p_dense <= 27_000_000
     assert 24_000_000 <= p_l12 <= 27_000_000
@@ -36,7 +36,7 @@ def test_25m_configs_are_iso_parameter_and_valid() -> None:
     cfg_45l14 = ModelConfig.from_yaml(ROOT / "configs" / "model_45m_looped14.yaml")
     assert cfg_45l14.effective_layers == 14
     with torch.device("meta"):
-        p_45l14 = CoreGradLM(cfg_45l14).num_parameters()
+        p_45l14 = PyrenoiaLM(cfg_45l14).num_parameters()
     assert 44_000_000 <= p_45l14 <= 46_000_000
 
 
@@ -57,7 +57,7 @@ def test_looped_forward_backward_muon_and_kv_bank_identity() -> None:
         loop_step_embed=True,
     )
     assert cfg.effective_layers == 14
-    model = CoreGradLM(cfg)
+    model = PyrenoiaLM(cfg)
     assert model.loop_emb is not None and model.loop_emb.shape == (3, 64)
 
     # loop_emb must be routed to AdamW (not Muon)
@@ -102,7 +102,7 @@ def test_gru_loop_and_rms_add_with_health_vitals() -> None:
             loop_step_embed=True,
             loop_mode=mode,
         )
-        m = CoreGradLM(cfg)
+        m = PyrenoiaLM(cfg)
         x = torch.randint(0, 128, (2, 12))
         y = torch.randint(0, 128, (2, 12))
         _, loss = m(x, y)

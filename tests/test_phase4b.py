@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import torch
 
-from coregrad.model import CoreGradLM, ModelConfig
-from coregrad.model.memory_bridge import (
-    CoreGradMemoryBridge,
+from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.model.memory_bridge import (
     LatentQueryHead,
     MemoryBridgeConfig,
+    PyrenoiaMemoryBridge,
     encode_kv_passage,
     forward_with_kv_bank,
 )
 
 
-def _tiny_base() -> CoreGradLM:
+def _tiny_base() -> PyrenoiaLM:
     cfg = ModelConfig(
         name="tiny-bridge",
         vocab_size=128,
@@ -25,13 +25,13 @@ def _tiny_base() -> CoreGradLM:
         n_kv_heads=2,
         d_ff=128,
     )
-    return CoreGradLM(cfg)
+    return PyrenoiaLM(cfg)
 
 
 def test_zero_init_bridge_preserves_exact_base_logits() -> None:
     torch.manual_seed(0)
     base = _tiny_base().eval()
-    bridge = CoreGradMemoryBridge(
+    bridge = PyrenoiaMemoryBridge(
         base,
         MemoryBridgeConfig(bridge_layers=(2, 4), mem_input_dim=32, mem_expansion_slots=2, freeze_base=True),
         memory_mode="embeddinggemma",
@@ -53,7 +53,7 @@ def test_zero_init_bridge_preserves_exact_base_logits() -> None:
 def test_bridge_gradients_flow_to_gates_and_base_stays_frozen() -> None:
     torch.manual_seed(1)
     base = _tiny_base()
-    bridge = CoreGradMemoryBridge(
+    bridge = PyrenoiaMemoryBridge(
         base,
         MemoryBridgeConfig(bridge_layers=(2, 4), mem_input_dim=32, mem_expansion_slots=2, freeze_base=True),
         memory_mode="embeddinggemma",
@@ -75,7 +75,7 @@ def test_bridge_gradients_flow_to_gates_and_base_stays_frozen() -> None:
 def test_retro_passage_encoder_and_latent_query_head() -> None:
     torch.manual_seed(2)
     base = _tiny_base().eval()
-    bridge = CoreGradMemoryBridge(
+    bridge = PyrenoiaMemoryBridge(
         base,
         MemoryBridgeConfig(bridge_layers=(2, 4), retro_encoder_layers=3, retro_slots_per_passage=6),
         memory_mode="retro",
@@ -101,7 +101,7 @@ def test_retro_passage_encoder_and_latent_query_head() -> None:
 def test_retro_tokens_with_memory_mask() -> None:
     torch.manual_seed(3)
     base = _tiny_base().eval()
-    bridge = CoreGradMemoryBridge(
+    bridge = PyrenoiaMemoryBridge(
         base,
         MemoryBridgeConfig(bridge_layers=(2, 4), retro_encoder_layers=3),
         memory_mode="retro_tokens",

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from coregrad.app.demo import MULTILINGUAL_DEMO_ARTICLES, build_multilingual_demo_library
-from coregrad.tools.retriever import (
+from pyrenoia.app.demo import MULTILINGUAL_DEMO_ARTICLES, build_multilingual_demo_library
+from pyrenoia.tools.retriever import (
     Document,
     HybridMarkdownIndex,
     InMemoryBM25Retriever,

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download
 
-from coregrad.config import load_local_paths
+from pyrenoia.config import load_local_paths
 
 
 def sha256_file(path: Path) -> str:

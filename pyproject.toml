@@ -3,12 +3,25 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "coregrad"
+name = "pyrenoia"
 version = "0.1.0"
-description = "A compact, open-data cognitive core LLM trained from scratch on a single consumer GPU."
+description = "Pyrenoia (Greek pyren 'kernel' + dianoia 'reasoning') — a compact, tokenizer-free multilingual reasoning kernel LLM built from scratch in clean PyTorch."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.13"
+authors = [
+    { name = "domschl" },
+]
+keywords = ["llm", "pytorch", "h-net", "byte-level", "multilingual", "reasoning", "rag", "cognitive-core"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "torch>=2.10",
     "numpy>=2.0",
@@ -20,6 +33,14 @@ dependencies = [
     "sympy>=1.13",
     "rich>=13.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/domschl/pyrenoia"
+Repository = "https://github.com/domschl/pyrenoia"
+Documentation = "https://github.com/domschl/pyrenoia/blob/main/docs/ARCHITECTURE.md"
+
+[project.scripts]
+pyrenoia = "pyrenoia.app.main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -34,7 +55,7 @@ retrieval = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/coregrad"]
+packages = ["src/pyrenoia"]
 
 [tool.uv.sources]
 torch = [

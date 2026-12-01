@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from coregrad.config import REPO_ROOT, load_local_paths, load_yaml
+from pyrenoia.config import REPO_ROOT, load_local_paths, load_yaml
 
 
 def main() -> int:
