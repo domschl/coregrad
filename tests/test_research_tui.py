@@ -63,3 +63,50 @@ def test_rich_tui_renders_thinking_dsl_retrieval_and_citation_badges() -> None:
 
 def test_format_citations_plain() -> None:
     assert format_citations_plain("Found in <|cite|>doc_07<|/cite|>.") == "Found in [doc_07]."
+
+
+def test_rollout_loop_guard_resets_across_think_and_breaks_runaway_loops() -> None:
+    """Verify per-segment n-gram loop guard preserves <|think|> -> <|assistant|> entity names while breaking loops."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from pyrenoia.tokenizer import ByteTokenizer
+    from pyrenoia.tools.rollout import run_agent_rollout
+
+    tok = ByteTokenizer()
+
+    class _ScriptedModel:
+        def __init__(self, script_ids: list[int], fallback_id: int) -> None:
+            self.cfg = SimpleNamespace(max_seq_len=2048)
+            self._script = script_ids
+            self._fallback = fallback_id
+            self._idx = 0
+
+        def eval(self) -> None:
+            return None
+
+        def __call__(self, x: torch.Tensor) -> tuple[torch.Tensor, None]:
+            logits = torch.full((1, x.size(1), tok.vocab_size), -10.0)
+            target = self._script[self._idx] if self._idx < len(self._script) else self._fallback
+            self._idx += 1
+            logits[0, -1, target] = 10.0
+            logits[0, -1, self._fallback] = 5.0
+            return logits, None
+
+    # 1) Phrase > 24 bytes repeated from <|think|> into <|assistant|> must NEVER be truncated
+    text = (
+        "<|think|>The Silverton Optics Institute was founded in 1850.<|/think|>"
+        "<|assistant|>Edmund was at the Silverton Optics Institute, founded in 1850.<|/assistant|><|eos|>"
+    )
+    ids = tok.encode(text, add_bos=False, add_eos=False)
+    tr1 = run_agent_rollout(_ScriptedModel(ids, tok.eos_id), tok, "q", None, torch.device("cpu"))
+    assert "Silverton Optics Institute, founded in 1850." in tr1.final_answer
+
+    # 2) Runaway repetition inside <|assistant|> must be broken by fallback (<|eos|>) after 2 occurrences
+    loop_unit = " = 1 * (1 - (1/2)^n) / (1 - (1/2)^n)"
+    loop_text = "<|assistant|>S" + loop_unit * 8
+    loop_ids = tok.encode(loop_text, add_bos=False, add_eos=False)
+    tr2 = run_agent_rollout(_ScriptedModel(loop_ids, tok.eos_id), tok, "q", None, torch.device("cpu"))
+    assert tr2.final_answer.count(loop_unit) <= 3
+

@@ -215,6 +215,170 @@ def _generate_lang_records(lang: str, count: int, seed: int) -> list[dict[str, o
 
 _DOC_ID_JSON_RE = re.compile(r'"doc_id"\s*:\s*"([^"]+)"')
 _CITE_ID_RE = re.compile(r"<\|cite\|>([^<]+)<\|/cite\|>")
+_SMOLTALK_MATH_RE = re.compile(
+    r"\b(calculate|compute|solve|sum|multiply|divide|equation|what is \d)\b|\d+\s*[+\-*/^]\s*\d+",
+    re.IGNORECASE,
+)
+
+_CASUAL_CALC_PROMPTS: tuple[str, ...] = (
+    "Please calculate {expr}",
+    "Please calculate {expr}.",
+    "Calculate {expr}.",
+    "Calculate {expr}",
+    "Compute {expr}.",
+    "What is {expr}?",
+    "How much is {expr}?",
+    "Evaluate {expr}.",
+    "{expr} = ?",
+    "Can you compute {expr}?",
+)
+
+
+def _generate_casual_routing_records(count: int, seed: int) -> list[str]:
+    """Generate diverse casual arithmetic, DSL, and clean keyword-search trajectories."""
+    rng = random.Random(seed)
+    out: list[str] = []
+
+    for i in range(count):
+        kind = i % 7
+        turns: list[Turn] = [Turn("system", DEFAULT_SYSTEM_PROMPT)]
+
+        if kind in (0, 1):
+            # Everyday binary arithmetic (50% small numbers 1..25 like 1+1, 50% multi-digit)
+            small = (i % 4 == 0)
+            a = rng.randint(1, 25) if small else rng.randint(12, 999)
+            b = rng.randint(1, 25) if small else rng.randint(2, 199)
+            op = rng.choice(("+", "-", "*"))
+            expr_compact = f"{a}{op}{b}" if (i % 3 == 0) else f"{a} {op} {b}"
+            expr_dsl = f"{a} {op} {b}"
+            val = eval_dsl(expr_dsl)
+            q = rng.choice(_CASUAL_CALC_PROMPTS).format(expr=expr_compact)
+            turns.append(Turn("user", q))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr_dsl)))
+            turns.append(Turn("result", str(val)))
+            ans = f"{expr_dsl} = {val}." if (i % 2 == 0) else f"The result is {val}."
+            turns.append(Turn("assistant", ans))
+        elif kind == 2:
+            # Parenthesized / multi-op / power / percentage
+            sub = i % 3
+            if sub == 0:
+                a, b, c = rng.randint(2, 40), rng.randint(2, 40), rng.randint(2, 19)
+                expr_dsl = f"({a} + {b}) * {c}"
+                q = rng.choice(_CASUAL_CALC_PROMPTS).format(expr=expr_dsl)
+            elif sub == 1:
+                base, exp = rng.randint(2, 12), rng.randint(2, 6)
+                expr_dsl = f"{base}^{exp}"
+                q = rng.choice((f"What is {base}^{exp}?", f"Please calculate {base}^{exp}.", f"Compute {base} to the power of {exp}."))
+            else:
+                pct, base = rng.choice((5, 10, 12, 15, 20, 25, 30, 50)), rng.randint(40, 2000)
+                expr_dsl = f"round({base} * {pct} / 100, 2)"
+                q = rng.choice((f"What is {pct}% of {base}?", f"Please calculate {pct}% of {base}."))
+            val = eval_dsl(expr_dsl)
+            turns.append(Turn("user", q))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr_dsl)))
+            turns.append(Turn("result", str(val)))
+            turns.append(Turn("assistant", f"The result is {val}."))
+        elif kind == 3:
+            # Casual equation solve / range sum
+            if i % 2 == 0:
+                a = rng.randint(2, 15)
+                x_true = rng.randint(1, 30)
+                b = rng.randint(1, 50)
+                rhs = a * x_true + b
+                expr_dsl = f"solve({a} * x + {b} - {rhs}, x)"
+                q = rng.choice((
+                    f"Please solve {a}*x + {b} = {rhs}",
+                    f"Solve {a}x + {b} = {rhs} for x.",
+                    f"Find x if {a}*x + {b} = {rhs}.",
+                ))
+            else:
+                lo, hi = 1, rng.randint(5, 120)
+                expr_dsl = f"{lo}..{hi} |> sum"
+                q = rng.choice((
+                    f"Sum the integers from {lo} to {hi}.",
+                    f"Please calculate the sum from {lo} to {hi}.",
+                ))
+            val = eval_dsl(expr_dsl)
+            turns.append(Turn("user", q))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr_dsl)))
+            turns.append(Turn("result", str(val)))
+            turns.append(Turn("assistant", f"The result is {val}."))
+        elif kind == 4:
+            # Casual short arithmetic across the 8 non-English languages
+            lang = rng.choice(("de", "fr", "la", "grc", "ar", "sa", "bo", "zh"))
+            a = rng.randint(1, 40) if (i % 2 == 0) else rng.randint(15, 400)
+            b = rng.randint(1, 40) if (i % 2 == 0) else rng.randint(2, 95)
+            op = rng.choice(("+", "-", "*"))
+            expr_dsl = f"{a} {op} {b}"
+            val = eval_dsl(expr_dsl)
+            q_map = {
+                "de": rng.choice((f"Bitte berechne {a}{op}{b}", f"Was ist {a} {op} {b}?")),
+                "fr": rng.choice((f"Calcule {a}{op}{b}", f"Combien fait {a} {op} {b} ?")),
+                "la": f"Computa {a} {op} {b}.",
+                "grc": f"Λόγισαι {a} {op} {b}.",
+                "ar": f"احسب {a} {op} {b}",
+                "sa": f"गणयतु {a} {op} {b}।",
+                "bo": f"{a} {op} {b} རྩིས་རྒྱོབས།",
+                "zh": rng.choice((f"请计算 {a}{op}{b}", f"{a} {op} {b} 等于多少？")),
+            }
+            turns.append(Turn("user", q_map[lang]))
+            turns.append(Turn("call", format_tool_call("calc", expr=expr_dsl)))
+            turns.append(Turn("result", str(val)))
+            turns.append(Turn("assistant", _LANG_TEMPLATES[lang]["ans"].format(val=val)))
+        elif kind == 5:
+            # Clean casual English library search + exact factual extraction + diverse doc_id citation
+            ent = _rand_entity(rng)
+            dist = _rand_entity(rng)
+            attr = rng.choice(("elevation", "population", "founding year", "length", "density", "author", "catalog code"))
+            val = (
+                f"{rng.randint(1800, 2024)}"
+                if "year" in attr
+                else f"{rng.randint(12, 9500)} {rng.choice(('meters', 'km', 'units', 'kg'))}"
+                if attr in ("elevation", "length", "population", "density")
+                else f"REF-{rng.randint(100, 999)}"
+            )
+            dval = f"{rng.randint(10, 900)}"
+            used: set[str] = set()
+            gid = _sample_diverse_doc_id(rng, used)
+            did = _sample_diverse_doc_id(rng, used)
+            txt_gold = f"# {ent}\n\nArchive note on {ent}: the recorded {attr} is {val}."
+            txt_dist = f"# {dist}\n\nArchive note on {dist}: the recorded {attr} is {dval}."
+            hits = [
+                {"doc_id": gid, "title": ent, "span": [0, len(txt_gold)], "text": txt_gold},
+                {"doc_id": did, "title": dist, "span": [0, len(txt_dist)], "text": txt_dist},
+            ]
+            rng.shuffle(hits)
+            q = rng.choice((
+                f"What is the {attr} of {ent} in the documents?",
+                f"Look up {ent} {attr} in my library and cite the source.",
+                f"Search the documents for the {attr} of {ent}.",
+            ))
+            turns.append(Turn("user", q))
+            turns.append(Turn("call", format_tool_call("search", query=f"{ent} {attr}", k=3)))
+            turns.append(Turn("result", json.dumps(hits, ensure_ascii=False)))
+            turns.append(
+                Turn("assistant", f"According to the documents, the {attr} of {ent} is {val} {CITE_START}{gid}{CITE_END}.")
+            )
+        else:
+            # Clean casual English abstention
+            ent = _rand_entity(rng)
+            other = _rand_entity(rng)
+            used = set()
+            did = _sample_diverse_doc_id(rng, used)
+            txt_dist = f"# {other}\n\nGeneral record about {other} from archive volume {rng.randint(1, 50)}."
+            hits = [{"doc_id": did, "title": other, "span": [0, len(txt_dist)], "text": txt_dist}]
+            q = rng.choice((
+                f"What do the documents say about {ent}?",
+                f"Search the library for {ent}.",
+            ))
+            turns.append(Turn("user", q))
+            turns.append(Turn("call", format_tool_call("search", query=ent, k=3)))
+            turns.append(Turn("result", json.dumps(hits, ensure_ascii=False)))
+            turns.append(Turn("assistant", "I could not find the answer to that question in the available documents."))
+
+        rec = {"source": "casual-routing", "turns": [{"role": t.role, "content": t.content} for t in turns]}
+        out.append(json.dumps(rec, ensure_ascii=False))
+    return out
 
 
 def _sample_diverse_doc_id(rng: random.Random, used: set[str]) -> str:
@@ -296,6 +460,12 @@ def main() -> int:
         action="store_true",
         help="Add 1x extra copy of dsl-logic* and localized multilingual trajectories for Stage 2 polish",
     )
+    parser.add_argument(
+        "--casual-routing",
+        type=int,
+        default=0,
+        help="Filter math-conflicting sft-smoltalk rows and add N casual calc/DSL/search routing trajectories",
+    )
     args = parser.parse_args()
 
     paths = load_local_paths()
@@ -310,6 +480,26 @@ def main() -> int:
         val_lines = [ln.rstrip("\r\n") for ln in f_va if ln.strip()]
     print(f"Loaded Phase 5 base: train={len(train_lines):,}, val={len(val_lines):,}", flush=True)
 
+    casual_train: list[str] = []
+    if args.casual_routing > 0:
+        kept: list[str] = []
+        dropped = 0
+        for ln in train_lines:
+            if '"sft-smoltalk"' in ln:
+                obj = json.loads(ln)
+                u_msg = next((t["content"] for t in obj.get("turns", []) if t.get("role") == "user"), "")
+                if _SMOLTALK_MATH_RE.search(u_msg):
+                    dropped += 1
+                    continue
+            kept.append(ln)
+        train_lines = kept
+        casual_train = _generate_casual_routing_records(args.casual_routing, seed=args.seed + 909)
+        print(
+            f"  Casual routing: dropped {dropped:,} math-conflicting sft-smoltalk rows, "
+            f"added {len(casual_train):,} casual calc/DSL/search trajectories",
+            flush=True,
+        )
+
     ml_train: list[str] = []
     ml_val: list[str] = []
     for idx, lang in enumerate(sorted(_LANG_TEMPLATES)):
@@ -322,13 +512,13 @@ def main() -> int:
 
     if args.polish_upsample:
         logic_extra = [ln for ln in train_lines if '"dsl-logic' in ln]
-        all_train = train_lines + logic_extra + ml_train + ml_train
+        all_train = train_lines + logic_extra + ml_train + ml_train + casual_train + casual_train
         print(
-            f"  Polish upsample: +{len(logic_extra):,} dsl-logic + {len(ml_train):,} localized trajectories",
+            f"  Polish upsample: +{len(logic_extra):,} dsl-logic + {len(ml_train):,} localized + {len(casual_train)*2:,} casual",
             flush=True,
         )
     else:
-        all_train = train_lines + ml_train
+        all_train = train_lines + ml_train + casual_train
     all_val = val_lines + ml_val
 
     if args.randomize_doc_ids:

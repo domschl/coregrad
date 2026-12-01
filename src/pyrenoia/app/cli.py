@@ -25,6 +25,7 @@ from pyrenoia.tools.dsl import safe_dsl
 from pyrenoia.tools.rollout import RolloutTrace, run_agent_rollout
 
 _DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (
+    "pyrenoia_75m_byte_v1_polish/latest.pt",
     "pyrenoia_75m_byte_9lang_stage2_polish/latest.pt",
     "coregrad_75m_byte_9lang_stage2_polish/latest.pt",
     "pyrenoia_75m_byte_9lang_stage2_interleaved/latest.pt",

@@ -6,6 +6,8 @@ import html
 import re
 import unicodedata
 
+# Strip leading YAML frontmatter blocks (e.g. Calibre / Obsidian / Pandoc metadata)
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.DOTALL)
 # Strip non-content blocks first (case-insensitive, multiline)
 _DROP_BLOCK_RE = re.compile(
     r"<(script|style|svg|noscript|iframe|object|embed)\b[^>]*>.*?</\1\s*>",
@@ -51,7 +53,9 @@ def clean_markdown_html(text: str) -> str:
     if not text:
         return ""
 
-    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    if out.startswith("---"):
+        out = _FRONTMATTER_RE.sub("", out)
     if "<" in out:
         out = _DROP_BLOCK_RE.sub("\n", out)
         out = _COMMENT_RE.sub("", out)

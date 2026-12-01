@@ -15,6 +15,7 @@ from pyrenoia.tools.retriever import HybridMarkdownIndex
 
 def test_clean_markdown_html_strips_styling_preserves_scripts_and_protocol() -> None:
     raw = (
+        "---\nauthors:\n- Example Author\nconverter_version: docling-1.0\n---\n\n"
         '<div class="page"><h3><span style="color:#141413">Chapter One</span></h3>'
         '<style>.x{color:red}</style><svg><path d="M0 0"/></svg><!-- image -->'
         '<p>Hello &amp; welcome <span style="background-color:#fff">world</span>! '
@@ -29,7 +30,7 @@ def test_clean_markdown_html_strips_styling_preserves_scripts_and_protocol() -> 
     assert '<|call|>calc(expr="1+1")<|/call|>' in cleaned
     assert "ལྷ་ས་ནི་བོད་ཀྱི་རྒྱལ་ས་ཡིན།" in cleaned
     assert "长江全长约6300公里。" in cleaned
-    for forbidden in ("<span", "<div", "<style", "<svg", "<!--", "<img", "color:red"):
+    for forbidden in ("<span", "<div", "<style", "<svg", "<!--", "<img", "color:red", "converter_version"):
         assert forbidden not in cleaned
 
 

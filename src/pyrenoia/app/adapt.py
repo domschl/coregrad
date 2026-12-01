@@ -60,7 +60,7 @@ _QA_TEMPLATES: dict[str, dict[str, str]] = {
     "lat": {
         "q_title": "What do the documents say about {topic}?",
         "q_kw": "Find details in the library regarding {kw} ({topic}).",
-        "ans": "According to {topic}, {excerpt} {cite}.",
+        "ans": "According to the documents, {excerpt} {cite}.",
         "abstain_q": "What is the archival record code for {fake} in {topic}?",
         "abstain_ans": "I could not find the answer to that question in the available documents.",
     },

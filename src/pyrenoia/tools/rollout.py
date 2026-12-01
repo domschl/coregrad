@@ -15,10 +15,14 @@ from pyrenoia.tokenizer.special_tokens import (
     ASSISTANT_START,
     CALL_END,
     CALL_START,
+    CITE_END,
+    CITE_START,
     RESULT_END,
     RESULT_START,
     SYSTEM_END,
     SYSTEM_START,
+    THINK_END,
+    THINK_START,
     USER_END,
     USER_START,
 )
@@ -69,18 +73,31 @@ def run_agent_rollout(
     max_new_tokens_per_turn: int = 160,
     temperature: float = 0.0,
     top_k: int = 40,
+    no_repeat_ngram_size: int | None = None,
 ) -> RolloutTrace:
     """Run a live multi-turn model <-> ToolExecutor rollout, tracking assistant token masks."""
     model.eval()
+    is_byte = isinstance(tokenizer, ByteTokenizer)
     # Scale per-turn generation budget cleanly for raw UTF-8 byte models (~4 bytes per BPE token)
-    turn_budget = max_new_tokens_per_turn * 4 if isinstance(tokenizer, ByteTokenizer) else max_new_tokens_per_turn
+    turn_budget = max_new_tokens_per_turn * 4 if is_byte else max_new_tokens_per_turn
+    ngram_n = (24 if is_byte else 6) if no_repeat_ngram_size is None else no_repeat_ngram_size
     prefix = f"{SYSTEM_START}{system_prompt}{SYSTEM_END}{USER_START}{question}{USER_END}"
     prompt_ids = tokenizer.encode(prefix, add_bos=True, add_eos=False)
 
     full_ids: list[int] = list(prompt_ids)
     assistant_mask: list[bool] = [False] * len(prompt_ids)
 
+    call_start_id = tokenizer.token_to_id(CALL_START)
     call_end_id = tokenizer.token_to_id(CALL_END)
+    cite_start_id = tokenizer.token_to_id(CITE_START)
+    cite_end_id = tokenizer.token_to_id(CITE_END)
+    segment_reset_ids = {
+        tokenizer.token_to_id(THINK_START),
+        tokenizer.token_to_id(THINK_END),
+        tokenizer.token_to_id(ASSISTANT_START),
+        call_start_id,
+        call_end_id,
+    }
     eos_id = tokenizer.eos_id
     amp_enabled = device.type == "cuda"
 
@@ -90,6 +107,10 @@ def run_agent_rollout(
 
     for _ in range(max_tool_turns + 1):
         turn_gen: list[int] = []
+        seg_gen: list[int] = []
+        seen_ngrams: dict[tuple[int, ...], dict[int, int]] = {}
+        in_call = False
+        in_cite = False
         stopped_on_call = False
         stopped_on_eos = False
 
@@ -99,6 +120,19 @@ def run_agent_rollout(
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
                 logits, _ = model(x)
             next_logits = logits[:, -1, :].float()
+            # Guard prose against runaway repetition loops per segment (resetting at <|think|>/<|assistant|>
+            # boundaries so reasoning never blocks entity names in the visible answer, and never touching
+            # <|call|> or <|cite|> syntax). Allow up to 2 occurrences so a natural second mention succeeds.
+            if ngram_n >= 2 and (not in_call) and (not in_cite) and len(seg_gen) >= ngram_n - 1:
+                counts = seen_ngrams.get(tuple(seg_gen[-(ngram_n - 1) :]))
+                if counts:
+                    banned = [bid for bid, cnt in counts.items() if cnt >= 2]
+                    if banned:
+                        masked = next_logits.clone()
+                        for bid in banned:
+                            masked[0, bid] = -float("inf")
+                        if torch.isfinite(masked).any():
+                            next_logits = masked
             if temperature <= 0.0:
                 next_tok = int(torch.argmax(next_logits, dim=-1).item())
             else:
@@ -108,6 +142,23 @@ def run_agent_rollout(
                     scaled[scaled < v[:, [-1]]] = -float("inf")
                 probs = F.softmax(scaled, dim=-1)
                 next_tok = int(torch.multinomial(probs, num_samples=1).item())
+
+            if next_tok in segment_reset_ids:
+                seg_gen.clear()
+                seen_ngrams.clear()
+            else:
+                if ngram_n >= 2 and (not in_call) and (not in_cite) and len(seg_gen) >= ngram_n - 1:
+                    bucket = seen_ngrams.setdefault(tuple(seg_gen[-(ngram_n - 1) :]), {})
+                    bucket[next_tok] = bucket.get(next_tok, 0) + 1
+                seg_gen.append(next_tok)
+            if next_tok == call_start_id:
+                in_call = True
+            elif next_tok == call_end_id:
+                in_call = False
+            elif next_tok == cite_start_id:
+                in_cite = True
+            elif next_tok == cite_end_id:
+                in_cite = False
 
             full_ids.append(next_tok)
             assistant_mask.append(True)
