@@ -23,7 +23,7 @@
 - **[Local Research & Private Adaptation Guide](docs/LOCAL_RESEARCH_GUIDE.md):** Index and query multilingual Markdown libraries with Rich TUI (`EmbeddingGemma 2` + script-aware BM25) or run zero-forgetting continual adaptation (`add-corpus → train-corpus → eval-corpus → chat`).
 - **[Datasets & Licenses](docs/DATASETS.md):** Exact Hugging Face repos, pinned revisions, licenses, mixture weights, and token/dedup counts (100% open data).
 - **[Prior Research & References](docs/REFERENCES.md):** Full bibliography linking papers directly to code modules.
-- **[Project Plan](plan/project_plan.md):** Completed Gates 1–4 + Stage 3 roadmap.
+- **[Active Plan 002 (English-Only v2)](plan/002_plan.md) & [Plan 001 Archive](plan/001_plan.md):** Plan 002 (architecture search, enriched combined reasoning + RLVR, and Wikipedia open-KB release gate) and archived Phases 0–5.4.
 
 ## Quickstart (`pyrenoia` CLI & Training Workflow)
 

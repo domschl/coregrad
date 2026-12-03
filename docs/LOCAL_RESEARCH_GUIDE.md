@@ -16,7 +16,7 @@ Because `coregrad` is designed as a **cognitive core**, its weights do **not** n
 ## 2. Handling Multilingual Libraries
 
 - **Flagship `coregrad-75m-byte v1.0` (Recommended):** Natively supports **9 languages across 6 scripts** (`EN, DE, FR, LA, GRC, AR, SA, BO, ZH`) directly on raw UTF-8 with an **`8,192 B` context window**, pairing seamlessly with `google/embeddinggemma-2` (100+ languages). **Do not** pass `--english-only` when indexing multilingual libraries for `coregrad-75m-byte` — and always enable `--use-embeddinggemma2` for non-spaced scripts (`zh`, `bo`, `sa`) so semantic vectors complement lexical BM25.
-- **Want to adapt to a private corpus or a 10th language?** Because `pyrenoia-Byte` has no fixed BPE vocabulary, you can either query any library immediately via zero-training RAG (default), or run an optional local continual adaptation pass (see [`docs/ARCHITECTURE.md §4`](ARCHITECTURE.md#4-bring-your-own-languages-guide-training-on-a-custom-base-language-set) and Stage 3.3 in [`plan/project_plan.md`](../plan/project_plan.md)).
+- **Want to adapt to a private corpus or a 10th language?** Because `pyrenoia-Byte` has no fixed BPE vocabulary, you can either query any library immediately via zero-training RAG (default), or run an optional local continual adaptation pass (see [`docs/ARCHITECTURE.md §4`](ARCHITECTURE.md#4-bring-your-own-languages-guide-training-on-a-custom-base-language-set) and Stage 3.3 in [`plan/001_plan.md`](../plan/001_plan.md)).
 - **Legacy English-only BPE checkpoints (`coregrad-125m` / `coregrad-32m-gru`):** If using an older English-only `16k` BPE checkpoint on a mixed-language library, pass `--english-only` alongside an English-summaries directory so non-English full texts are filtered out at index time.
 
 ---

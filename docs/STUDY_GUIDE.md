@@ -8,7 +8,7 @@ This guide walks through every engineering and research choice in `coregrad` —
 ---
 
 ## Chapter 1 — The Cognitive Core Thesis & Hardware Budgeting
-**Code:** [`scripts/bench_gpu.py`](../scripts/bench_gpu.py) · [`plan/project_plan.md`](../plan/project_plan.md)
+**Code:** [`scripts/bench_gpu.py`](../scripts/bench_gpu.py) · [`plan/001_plan.md`](../plan/001_plan.md) · [`plan/002_plan.md`](../plan/002_plan.md)
 
 ### Intuition
 Large frontier LLMs spend vast parameter capacity acting as lossy encyclopedias. On a single 12 GB GPU, trying to memorize Wikipedia inside a 125M-parameter model is a losing battle. The **Cognitive Core** strategy flips the objective:
