@@ -91,12 +91,24 @@ tools_and_sft:
     format: parquet
     glob: "distractor/train-*.parquet"
 
+  rag-drop:
+    repo: ucinlp/drop
+    license: CC-BY-SA-4.0
+    format: parquet
+    glob: "data/train-*.parquet"
+
   math-gsm8k:
     repo: openai/gsm8k
     revision: 740312add88f50c849f834f9b763858a74596f54
     license: MIT
     format: parquet
     glob: "main/train-*.parquet"
+
+  math-svamp:
+    repo: ChilleD/SVAMP
+    license: MIT
+    format: parquet
+    glob: "data/train-*.parquet"
 
 reference_models:
   embedder:

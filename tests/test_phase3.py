@@ -322,3 +322,110 @@ def test_public_tools_no_title_leak_and_no_gsm8k_pre_calc_answer_leak() -> None:
         if t.role == "think" and not seen_result_24:
             assert "24" not in t.content
 
+
+def test_tier1_tier2_varied_generators_and_drop_svamp_abstain(tmp_path: Path) -> None:
+    """Verify varied=True synthetic generators and Tier-1 DROP/SVAMP/hard-abstention iterators execute cleanly."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from pyrenoia.synthetic import (
+        generate_dsl_tasks,
+        iter_drop_trajectories,
+        iter_entity_matched_abstain_trajectories,
+        iter_svamp_trajectories,
+    )
+    from pyrenoia.tools.dsl import safe_dsl
+
+    v_calc = generate_calc_tasks(24, seed=77, varied=True)
+    assert len(v_calc) == 24
+    for tc in v_calc:
+        ex = ToolExecutor(None)
+        for t in tc.turns:
+            if t.role == "call":
+                assert ex.execute_raw(t.content).ok
+
+    v_dsl = generate_dsl_tasks(24, seed=88, varied=True)
+    assert len(v_dsl) == 24
+    for td in v_dsl:
+        assert safe_dsl(td.dsl_expr) == td.expected_answer
+
+    v_ret = generate_retrieval_tasks(12, seed=99, split="train", varied=True)
+    assert len(v_ret) == 12
+    for tr in v_ret:
+        ex = ToolExecutor(InMemoryBM25Retriever(tr.documents))
+        for t in tr.turns:
+            if t.role == "call":
+                assert ex.execute_raw(t.content).ok
+
+    # Tiny parquet fixture for DROP (one arithmetic subtraction, one span lookup)
+    drop_path = tmp_path / "drop.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "section_id": ["history_alpha", "geo_beta", "bio_gamma", "chem_delta"],
+                "passage": [
+                    "In 1910 the observatory had 450 plates, and by 1935 the collection grew to 625 plates in storage across two wings for regional sky surveys.",
+                    "Mount Kestrel sits in the eastern massif at an elevation of 4,120 meters above mean sea level and feeds three glacial valleys throughout summer.",
+                    "Alpine saxifrage blooms between June and August along granite ledges above 2,400 meters across central alpine ridges where frost persists nightly.",
+                    "Sulfuric acid solutions react rapidly with zinc granules inside glass flasks to release steady hydrogen gas bubbles during standard benchtop demos.",
+                ],
+                "question": [
+                    "How many more plates were in the observatory collection in 1935 than in 1910?",
+                    "In which massif does Mount Kestrel sit?",
+                    "In what months does alpine saxifrage bloom?",
+                    "What gas is released when zinc reacts with sulfuric acid?",
+                ],
+                "answers_spans": [
+                    {"spans": ["175"], "types": ["number"]},
+                    {"spans": ["eastern massif"], "types": ["span"]},
+                    {"spans": ["June and August"], "types": ["span"]},
+                    {"spans": ["hydrogen gas"], "types": ["span"]},
+                ],
+            }
+        ),
+        drop_path,
+    )
+    drop_traces = list(iter_drop_trajectories([drop_path], limit=4, seed=11))
+    assert len(drop_traces) == 4
+    assert any(any(t.role == "call" and t.content.startswith("calc(") for t in tr) for tr in drop_traces)
+
+    # Tiny parquet fixture for SVAMP
+    svamp_path = tmp_path / "svamp.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "Body": ["Paige raised 7 goldfish and 12 catfish in a pond. Now she has 15 left."],
+                "Question": ["How many fishes disappeared?"],
+                "Equation": ["( ( 7.0 + 12.0 ) - 15.0 )"],
+                "Answer": ["4"],
+            }
+        ),
+        svamp_path,
+    )
+    svamp_traces = list(iter_svamp_trajectories([svamp_path], limit=2, seed=12))
+    assert len(svamp_traces) == 1
+    assert any(t.role == "result" and t.content == "4" for t in svamp_traces[0])
+
+    # Tiny parquet fixture for entity-matched hard abstention
+    squad_path = tmp_path / "squad.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "title": ["Eiffel Tower", "Marie Curie", "Isaac Newton", "Nile River"],
+                "context": [
+                    "The Eiffel Tower is a wrought-iron lattice tower built on the Champ de Mars in Paris for the 1889 World Fair, named after engineer Gustave Eiffel and visited by millions.",
+                    "Marie Curie was born in Warsaw in 1867 and became a pioneering physicist and chemist in radioactivity research, winning Nobel Prizes in both Physics and Chemistry.",
+                    "Isaac Newton was an English mathematician and physicist born in 1643 who formulated the laws of motion and universal gravitation in Principia Mathematica.",
+                    "The Nile is a major north-flowing river in northeastern Africa that empties into the Mediterranean Sea and spans more than six thousand kilometers.",
+                ],
+            }
+        ),
+        squad_path,
+    )
+    abstain_traces = list(iter_entity_matched_abstain_trajectories([squad_path], [], limit=4, seed=13))
+    assert len(abstain_traces) == 4
+    for tr in abstain_traces:
+        assert any(t.role == "call" and t.content.startswith("search(") for t in tr)
+        assert any(t.role == "assistant" and "not" in t.content.lower() for t in tr)
+
+

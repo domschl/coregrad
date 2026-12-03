@@ -627,27 +627,440 @@ def iter_hotpotqa_trajectories(
                 sent = sent[:220].rsplit(" ", 1)[0].rstrip(".,; ")
             evidence_clauses.append(f"{sent} <|cite|>{did}<|/cite|>.")
 
-        think_summary = " ".join(
-            f"From {title_to_id[gt]} ({gt}): {(gold_sents_by_title.get(gt) or title_to_sents[gt][:1])[0][:160]}"
-            for gt in gold_titles[:2]
-        )
-        ans_low = answer.lower()
-        if ans_low in {"yes", "no"}:
-            final_ans = f"{answer.capitalize()}. " + " ".join(evidence_clauses)
-        elif any(ans_low in cl.lower() for cl in evidence_clauses):
-            final_ans = f"According to the documents, the answer is {answer}. " + " ".join(evidence_clauses)
-        else:
-            final_ans = " ".join(evidence_clauses) + f" Therefore, the answer is {answer}."
+        # Synthesize a concise, faithful, multi-sentence cited answer directly from retrieved supporting sentences
+        evidence_clauses: list[str] = []
+        cite_ids: list[str] = []
+        for gt in gold_titles[:2]:
+            did = title_to_id[gt]
+            cite_ids.append(did)
+            s_list = gold_sents_by_title.get(gt) or title_to_sents[gt][:1]
+            sent = s_list[0].strip().rstrip(". ")
+            if len(sent) > 160:
+                sent = sent[:160].rsplit(" ", 1)[0].rstrip(".,; ")
+            evidence_clauses.append(f"{sent} <|cite|>{did}<|/cite|>.")
 
+        ans_low = answer.lower()
+        joined_clauses = " ".join(evidence_clauses)
+        if ans_low in {"yes", "no"}:
+            final_ans = f"{answer.capitalize()}. {joined_clauses}"
+        elif any(ans_low in cl.lower() for cl in evidence_clauses):
+            style = rng.randrange(4)
+            if style == 0:
+                final_ans = f"{joined_clauses}"
+            elif style == 1:
+                final_ans = f"According to the documents, {answer}. {joined_clauses}"
+            elif style == 2:
+                final_ans = f"The retrieved records show {answer}: {joined_clauses}"
+            else:
+                final_ans = f"{answer.capitalize() if ans_low == answer else answer} — {joined_clauses}"
+        else:
+            style = rng.randrange(3)
+            if style == 0:
+                final_ans = f"{joined_clauses} So the answer is {answer}."
+            elif style == 1:
+                final_ans = f"Based on the documents, the answer is {answer}. {joined_clauses}"
+            else:
+                final_ans = f"{joined_clauses} Therefore, {answer}."
+
+        think_short = f"Docs {', '.join(cite_ids)} establish that the answer is {answer}."
         turns.extend(
             [
-                Turn("think", f"{think_summary} Therefore the answer is {answer}."),
+                Turn("think", think_short),
                 Turn("assistant", final_ans),
             ]
         )
         yield turns
         count += 1
         if limit is not None and count >= limit:
+            return
+
+
+def _match_drop_two_number_expr(passage: str, target_num: float) -> str | None:
+    """Find a verified two-number arithmetic expression from numbers present in `passage` equaling `target_num`."""
+    raw_nums = re.findall(r"\b\d+(?:\.\d+)?\b", passage)
+    vals: list[tuple[str, float]] = []
+    seen_s: set[str] = set()
+    for s in raw_nums:
+        if s in seen_s or len(s) > 8:
+            continue
+        try:
+            v = float(s)
+        except ValueError:
+            continue
+        if v == 0.0:
+            continue
+        seen_s.add(s)
+        vals.append((s, v))
+        if len(vals) >= 18:
+            break
+
+    tol = 1e-4
+    # First check direct percentage-complement pattern (common in DROP: "X% ... how many percent did not?")
+    for sa, va in vals:
+        if 1.0 <= va <= 99.0 and "%" in passage and abs((100.0 - va) - target_num) < tol:
+            return f"100 - {sa}" if abs(target_num - round(target_num)) < tol else f"round(100 - {sa}, 2)"
+
+    for i in range(len(vals)):
+        sa, va = vals[i]
+        for j in range(i + 1, len(vals)):
+            sb, vb = vals[j]
+            if va == vb:
+                continue
+            for expr, res in (
+                (f"{sa} - {sb}", va - vb),
+                (f"{sb} - {sa}", vb - va),
+                (f"{sa} + {sb}", va + vb),
+            ):
+                if abs(res - target_num) < tol:
+                    return expr
+    return None
+
+
+def iter_drop_trajectories(
+    files: list[Path],
+    limit: int | None = None,
+    seed: int = 2026,
+    *,
+    require_calc_ratio: float = 0.0,
+) -> Iterator[list[Turn]]:
+    """Convert ucinlp/drop real Wikipedia reading + discrete arithmetic/span QA into grounded search(+calc)+cite traces."""
+    from pyrenoia.tools.dsl import safe_dsl
+
+    rng = random.Random(seed)
+    rows_pool: list[dict[str, Any]] = []
+    for f in files:
+        pf = pq.ParquetFile(f)
+        tbl = pf.read(columns=["section_id", "passage", "question", "answers_spans"])
+        rows_pool.extend(tbl.to_pylist())
+    if not rows_pool:
+        return
+
+    by_sec: dict[str, str] = {}
+    for row in rows_pool:
+        sec = str(row.get("section_id", "")).strip()
+        pas = str(row.get("passage", "")).strip()
+        if sec and 140 <= len(pas) <= 1200 and sec not in by_sec:
+            by_sec[sec] = pas
+    all_secs = list(by_sec.keys())
+    rng.shuffle(rows_pool)
+
+    _pronoun_start = re.compile(r"\b(it|its|they|their|them|this team|the game|that year|the player)\b", re.IGNORECASE)
+    count = 0
+    for row in rows_pool:
+        sec = str(row.get("section_id", "")).strip()
+        passage = str(row.get("passage", "")).strip()
+        question = str(row.get("question", "")).strip()
+        spans_obj = row.get("answers_spans") or {}
+        spans = spans_obj.get("spans", []) if isinstance(spans_obj, dict) else []
+        types = spans_obj.get("types", []) if isinstance(spans_obj, dict) else []
+        if not sec or not (120 <= len(passage) <= 1500) or not question or not spans:
+            continue
+        ans = str(spans[0]).strip()
+        ans_type = str(types[0]).strip() if types else "span"
+        if not ans or len(ans) > 80:
+            continue
+        # Ensure search query has concrete content anchors (avoid tiny pronoun-only DROP fragments)
+        q_terms = _build_search_query(question, max_words=7)
+        if len(q_terms.split()) < 3:
+            continue
+        if _pronoun_start.match(question) and not any(w[0].isupper() for w in q_terms.split()[1:]):
+            continue
+
+        # Check whether numeric DROP answers match a verifiable 2-number calc() from passage numbers
+        calc_expr: str | None = None
+        calc_val: str | None = None
+        if ans_type == "number":
+            try:
+                t_num = float(ans.replace(",", ""))
+                cand_expr = _match_drop_two_number_expr(passage, t_num)
+                if cand_expr is not None:
+                    calc_val = safe_dsl(cand_expr)
+                    if abs(float(calc_val) - t_num) < 1e-4:
+                        calc_expr = cand_expr
+            except (ValueError, ArithmeticError, OverflowError):
+                calc_expr = None
+        if rng.random() < require_calc_ratio and calc_expr is None:
+            continue
+
+        used_ids: set[str] = set()
+        target_id = _random_doc_id(rng)
+        used_ids.add(target_id)
+        # Human-readable title from section_id (never leaked into query)
+        title = sec.replace("_", " ").title()
+        hits: list[dict[str, object]] = [
+            {"doc_id": target_id, "title": title, "span": [0, len(passage)], "text": passage}
+        ]
+        n_dist = rng.choice([1, 2])
+        for _ in range(n_dist):
+            o_sec = rng.choice(all_secs)
+            if o_sec == sec:
+                continue
+            did = _random_doc_id(rng)
+            while did in used_ids:
+                did = _random_doc_id(rng)
+            used_ids.add(did)
+            o_pas = by_sec[o_sec][:800]
+            hits.append(
+                {"doc_id": did, "title": o_sec.replace("_", " ").title(), "span": [0, len(o_pas)], "text": o_pas}
+            )
+        rng.shuffle(hits)
+
+        turns: list[Turn] = [
+            Turn("system", DEFAULT_SYSTEM_PROMPT),
+            Turn("user", question),
+            Turn("think", f"Search the documents for {q_terms}."),
+            Turn("call", format_tool_call("search", query=q_terms, k=3)),
+            Turn("result", json.dumps(hits, ensure_ascii=False)),
+        ]
+        cite = f"<|cite|>{target_id}<|/cite|>"
+        if calc_expr is not None and calc_val is not None:
+            turns.extend(
+                [
+                    Turn("think", f"Document {target_id} provides the figures. Compute {calc_expr}."),
+                    Turn("call", format_tool_call("calc", expr=calc_expr)),
+                    Turn("result", calc_val),
+                    Turn("think", f"The calculation gives {calc_val}."),
+                    Turn(
+                        "assistant",
+                        rng.choice(
+                            (
+                                f"Based on the passage {cite}, calculating {calc_expr} gives {calc_val}.",
+                                f"From the figures in {cite}, the answer is {calc_val}.",
+                                f"According to the document {cite}, the result is {calc_val}.",
+                            )
+                        ),
+                    ),
+                ]
+            )
+        else:
+            support = _extract_supporting_sentence(passage, ans)
+            if support and len(support) <= 180:
+                clean_s = support.rstrip(". ")
+                final_ans = rng.choice(
+                    (
+                        f"{clean_s} {cite}.",
+                        f"According to the document {cite}, {ans} ({clean_s}).",
+                        f"The passage states that {ans}: {clean_s} {cite}.",
+                    )
+                )
+            else:
+                final_ans = rng.choice(
+                    (
+                        f"According to the retrieved passage, the answer is {ans} {cite}.",
+                        f"The document gives {ans} {cite}.",
+                        f"Based on {cite}, the answer is {ans}.",
+                    )
+                )
+            turns.extend(
+                [
+                    Turn("think", f"Document {target_id} answers the question: {ans}."),
+                    Turn("assistant", final_ans),
+                ]
+            )
+
+        yield turns
+        count += 1
+        if limit is not None and count >= limit:
+            return
+
+
+def iter_svamp_trajectories(
+    files: list[Path],
+    limit: int | None = None,
+    seed: int = 2026,
+) -> Iterator[list[Turn]]:
+    """Convert ChilleD/SVAMP word math problems into verified varied calc() trajectories."""
+    from pyrenoia.tools.dsl import safe_dsl
+
+    rng = random.Random(seed)
+    rows: list[dict[str, Any]] = []
+    for f in files:
+        pf = pq.ParquetFile(f)
+        tbl = pf.read(columns=["Body", "Question", "Equation", "Answer"])
+        rows.extend(tbl.to_pylist())
+    if not rows:
+        return
+    rng.shuffle(rows)
+
+    count = 0
+    for row in rows:
+        body = str(row.get("Body", "")).strip()
+        q_part = str(row.get("Question", "")).strip()
+        eq_raw = str(row.get("Equation", "")).strip()
+        ans_raw = str(row.get("Answer", "")).strip()
+        if not body or not q_part or not eq_raw or not ans_raw:
+            continue
+
+        # Clean extra outer parens & trailing .0 on integer literals for tidy calc() calls
+        expr = re.sub(r"\b(\d+)\.0\b", r"\1", eq_raw)
+        expr = re.sub(r"\s+", " ", expr).strip()
+        if expr.startswith("( ") and expr.endswith(" )"):
+            inner = expr[2:-2].strip()
+            # Keep balanced parens check simple
+            bal = 0
+            ok_strip = True
+            for ch in inner:
+                bal += (ch == "(") - (ch == ")")
+                if bal < 0:
+                    ok_strip = False
+                    break
+            if ok_strip and bal == 0:
+                expr = inner
+
+        try:
+            computed = safe_dsl(expr)
+            c_val = float(computed)
+            a_val = float(ans_raw.replace(",", ""))
+        except (ValueError, ArithmeticError, OverflowError):
+            continue
+        if abs(c_val - a_val) > 1e-4:
+            continue
+
+        sep = rng.choice([" ", "\n", " — "])
+        prompt = f"{body}{sep}{q_part}"
+        if rng.random() < 0.25:
+            prompt = rng.choice(
+                (
+                    f"Can you work this out? {body} {q_part}",
+                    f"Please solve: {body} {q_part}",
+                    f"Quick math question: {body} {q_part}",
+                )
+            )
+        final_ans = rng.choice(
+            (
+                f"The answer is {computed}.",
+                f"That works out to {computed}.",
+                f"The final result is {computed}.",
+                f"Calculated using {expr}, the result is {computed}.",
+            )
+        )
+        yield [
+            Turn("system", DEFAULT_SYSTEM_PROMPT),
+            Turn("user", prompt),
+            Turn("think", f"Translate the problem into arithmetic and evaluate {expr}."),
+            Turn("call", format_tool_call("calc", expr=expr)),
+            Turn("result", computed),
+            Turn("think", f"The result is {computed}."),
+            Turn("assistant", final_ans),
+        ]
+        count += 1
+        if limit is not None and count >= limit:
+            return
+
+
+_ABSTAIN_TRAPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("In what year was {title} painted bright purple according to the documents?", ("purple", "painted"), "whether {title} was ever painted purple"),
+    ("Which Nobel Prize did {title} win according to Wikipedia?", ("nobel",), "any Nobel Prize won by {title}"),
+    ("What did {title} say about the iPhone 15 according to the documents?", ("iphone", "smartphone"), "anything about the iPhone 15 in {title}"),
+    ("What is the exact boiling point of {title} in Kelvin according to the documents?", ("kelvin", "boiling"), "any boiling point in Kelvin for {title}"),
+    ("How many underground subway stations are inside {title} according to the documents?", ("subway", "underground station"), "underground subway stations in {title}"),
+    ("What was {title}'s favorite video game according to Wikipedia?", ("video game", "nintendo", "playstation"), "any favorite video game for {title}"),
+    ("In what year did the 2029 world championship take place at {title} according to the documents?", ("2029", "2028"), "a 2029 championship at {title}"),
+    ("How many moon colonies were founded by {title} in 2030?", ("moon colon", "2030"), "moon colonies in 2030 for {title}"),
+    ("What was the secret recipe discovered inside {title} in 2027?", ("secret recipe", "2027"), "a secret recipe from 2027 in {title}"),
+)
+
+
+def iter_entity_matched_abstain_trajectories(
+    squad_files: list[Path],
+    hotpot_files: list[Path],
+    limit: int = 8000,
+    seed: int = 2026,
+) -> Iterator[list[Turn]]:
+    """Generate hard anti-fantasy traps where the REAL entity article is returned, yet lacks the asked attribute."""
+    rng = random.Random(seed)
+    articles: list[tuple[str, str]] = []
+    seen_titles: set[str] = set()
+
+    for f in squad_files:
+        pf = pq.ParquetFile(f)
+        tbl = pf.read(columns=["title", "context"])
+        for row in tbl.to_pylist():
+            t = str(row.get("title", "")).replace("_", " ").strip()
+            c = str(row.get("context", "")).strip()
+            if t and 140 <= len(c) <= 1200 and t not in seen_titles and not re.search(r"^(list|index) ", t.lower()):
+                seen_titles.add(t)
+                articles.append((t, c))
+            if len(articles) >= max(limit * 2, 12000):
+                break
+        if len(articles) >= max(limit * 2, 12000):
+            break
+
+    for f in hotpot_files:
+        if len(articles) >= max(limit * 3, 20000):
+            break
+        pf = pq.ParquetFile(f)
+        tbl = pf.read(columns=["context"])
+        for row in tbl.to_pylist():
+            ctx = row.get("context") or {}
+            for t, s_list in zip(ctx.get("title") or [], ctx.get("sentences") or [], strict=False):
+                t_str = str(t).strip()
+                text = " ".join(str(s).strip() for s in s_list if str(s).strip())
+                if t_str and 140 <= len(text) <= 1200 and t_str not in seen_titles:
+                    seen_titles.add(t_str)
+                    articles.append((t_str, text))
+            if len(articles) >= max(limit * 3, 20000):
+                break
+
+    if len(articles) < 4:
+        return
+    rng.shuffle(articles)
+
+    count = 0
+    for i in range(len(articles)):
+        title, text = articles[i]
+        # Skip overly punctuation-heavy disambig/parenthetical titles
+        if "(" in title or len(title) > 55:
+            continue
+        q_tpl, forbidden_kws, topic_tpl = rng.choice(_ABSTAIN_TRAPS)
+        question = q_tpl.format(title=title)
+        q_terms = _build_search_query(question, max_words=7)
+
+        used_ids: set[str] = set()
+        target_id = _random_doc_id(rng)
+        used_ids.add(target_id)
+        hits: list[dict[str, object]] = [
+            {"doc_id": target_id, "title": title, "span": [0, len(text)], "text": text}
+        ]
+        # Pick 2 distractors from elsewhere in the shuffled pool
+        for off in (1, 2):
+            dt, dtxt = articles[(i + off * 7) % len(articles)]
+            if dt == title:
+                continue
+            did = _random_doc_id(rng)
+            while did in used_ids:
+                did = _random_doc_id(rng)
+            used_ids.add(did)
+            hits.append({"doc_id": did, "title": dt, "span": [0, len(dtxt[:750])], "text": dtxt[:750]})
+
+        joined_low = " ".join(f"{h['title']} {h['text']}" for h in hits).lower()
+        if any(kw in joined_low for kw in forbidden_kws):
+            continue
+        rng.shuffle(hits)
+
+        missing_topic = topic_tpl.format(title=title)
+        final_ans = rng.choice(
+            (
+                f"I could not find any mention of {missing_topic} in the available documents.",
+                f"The retrieved documents about {title} do not contain that information, so I cannot answer.",
+                "I could not find the answer to that question in the retrieved articles.",
+                f"None of the retrieved passages mention {missing_topic}.",
+            )
+        )
+        yield [
+            Turn("system", DEFAULT_SYSTEM_PROMPT),
+            Turn("user", question),
+            Turn("think", f"Search the documents for {q_terms}."),
+            Turn("call", format_tool_call("search", query=q_terms, k=3)),
+            Turn("result", json.dumps(hits, ensure_ascii=False)),
+            Turn(
+                "think",
+                f"I checked {target_id} ({title}), and it does not mention {missing_topic}. I must abstain instead of guessing.",
+            ),
+            Turn("assistant", final_ans),
+        ]
+        count += 1
+        if count >= limit:
             return
 
 

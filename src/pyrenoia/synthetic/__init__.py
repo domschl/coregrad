@@ -3,12 +3,15 @@ from pyrenoia.synthetic.dsl_gen import VerifiableDSLTask, generate_dsl_tasks
 from pyrenoia.synthetic.logic_gen import VerifiableLogicTask, generate_logic_tasks
 from pyrenoia.synthetic.public_tools import (
     convert_gsm8k_row,
+    iter_drop_trajectories,
+    iter_entity_matched_abstain_trajectories,
     iter_glaive_trajectories,
     iter_gsm8k_trajectories,
     iter_hermes_trajectories,
     iter_hotpotqa_trajectories,
     iter_smoltalk_trajectories,
     iter_squad_v2_trajectories,
+    iter_svamp_trajectories,
     iter_xlam_trajectories,
     load_cached_public_tool_files,
 )
@@ -24,12 +27,15 @@ __all__ = [
     "generate_dsl_tasks",
     "generate_logic_tasks",
     "generate_retrieval_tasks",
+    "iter_drop_trajectories",
+    "iter_entity_matched_abstain_trajectories",
     "iter_glaive_trajectories",
     "iter_gsm8k_trajectories",
     "iter_hermes_trajectories",
     "iter_hotpotqa_trajectories",
     "iter_smoltalk_trajectories",
     "iter_squad_v2_trajectories",
+    "iter_svamp_trajectories",
     "iter_xlam_trajectories",
     "load_cached_public_tool_files",
 ]
