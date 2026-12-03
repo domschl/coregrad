@@ -208,6 +208,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   select, button { background: var(--card); color: var(--text); border: 1px solid var(--border);
                    border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; cursor: pointer; }
   .pill { font-size: 0.8rem; color: var(--muted); margin-left: auto; }
+  .pill.offline { color: var(--red); font-weight: 600; }
+  .offline-banner { display: none; align-items: center; justify-content: space-between; gap: 12px;
+                    background: rgba(248, 81, 73, 0.14); border: 1px solid var(--red); color: #ffb3ad;
+                    border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.9rem; }
+  .offline-banner.visible { display: flex; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
           gap: 10px; margin-bottom: 16px; }
   .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
@@ -246,6 +251,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </label>
   <span class="pill" id="statusPill">Waiting for runs…</span>
 </header>
+
+<div class="offline-banner" id="offlineBanner" role="alert">
+  <span id="offlineMsg"></span>
+  <button id="retryNowBtn" type="button">Retry now</button>
+</div>
 
 <section class="kpis" id="kpiRow"></section>
 
@@ -300,6 +310,11 @@ let runGroups = {};
 let allRuns = [];
 let lastPayload = null;
 let lastOverlays = [];
+const BASE_TITLE = document.title;
+let lastOkAt = null;
+let offlineSince = null;
+let failCount = 0;
+let pollInFlight = false;
 
 function esc(s) {
   return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -597,6 +612,43 @@ function populateCompareSelect() {
   cSel.value = compareMode;
 }
 
+async function fetchJson(url, timeoutMs = 4000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function setConnectionState(ok, err) {
+  const banner = document.getElementById("offlineBanner");
+  const msg = document.getElementById("offlineMsg");
+  const pill = document.getElementById("statusPill");
+  if (ok) {
+    offlineSince = null;
+    failCount = 0;
+    lastOkAt = new Date();
+    banner.classList.remove("visible");
+    pill.classList.remove("offline");
+    document.title = BASE_TITLE;
+    return;
+  }
+  const now = new Date();
+  if (!offlineSince) offlineSince = now;
+  failCount += 1;
+  const lastStr = lastOkAt ? lastOkAt.toLocaleTimeString() : "never";
+  const reason = err && err.name === "AbortError" ? "request timed out" : (err?.message || "network error");
+  msg.textContent = `Monitor server unreachable (${reason}) — failed ${failCount}x, last update: ${lastStr}.`;
+  banner.classList.add("visible");
+  pill.classList.add("offline");
+  pill.textContent = `Disconnected since ${offlineSince.toLocaleTimeString()} (server unreachable)`;
+  document.title = `[OFFLINE] ${BASE_TITLE}`;
+}
+
 async function fetchRunsAndRender() {
   if (window.__EMBEDDED_PAYLOAD__) {
     document.getElementById("runSelect").innerHTML = `<option>${esc(window.__EMBEDDED_PAYLOAD__.name)}</option>`;
@@ -604,32 +656,41 @@ async function fetchRunsAndRender() {
     renderRun(window.__EMBEDDED_PAYLOAD__, []);
     return;
   }
-  const r = await fetch("/api/runs");
-  const { runs, groups } = await r.json();
-  allRuns = runs || [];
-  runGroups = groups || {};
-  const sel = document.getElementById("runSelect");
-  if (!allRuns.length) {
-    document.getElementById("statusPill").textContent = "No training runs found yet.";
-    return;
-  }
-  if (!currentRun || !allRuns.includes(currentRun)) currentRun = allRuns[0];
-  sel.innerHTML = allRuns.map(name => `<option value="${esc(name)}">${esc(name)} [${esc(runGroups[name] || "")}]</option>`).join("");
-  sel.value = currentRun;
-  populateCompareSelect();
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    const { runs, groups } = await fetchJson("/api/runs");
+    allRuns = runs || [];
+    runGroups = groups || {};
+    const sel = document.getElementById("runSelect");
+    if (!allRuns.length) {
+      setConnectionState(true);
+      document.getElementById("statusPill").textContent = "No training runs found yet.";
+      return;
+    }
+    if (!currentRun || !allRuns.includes(currentRun)) currentRun = allRuns[0];
+    sel.innerHTML = allRuns.map(name => `<option value="${esc(name)}">${esc(name)} [${esc(runGroups[name] || "")}]</option>`).join("");
+    sel.value = currentRun;
+    populateCompareSelect();
 
-  const data = await (await fetch(`/api/run?name=${encodeURIComponent(currentRun)}`)).json();
-  let overlayNames = [];
-  if (compareMode === "__group__") {
-    const curGroup = runGroups[currentRun] || "";
-    overlayNames = allRuns.filter(n => n !== currentRun && runGroups[n] === curGroup).slice(0, 5);
-  } else if (compareMode && compareMode !== currentRun) {
-    overlayNames = [compareMode];
+    const data = await fetchJson(`/api/run?name=${encodeURIComponent(currentRun)}`);
+    let overlayNames = [];
+    if (compareMode === "__group__") {
+      const curGroup = runGroups[currentRun] || "";
+      overlayNames = allRuns.filter(n => n !== currentRun && runGroups[n] === curGroup).slice(0, 5);
+    } else if (compareMode && compareMode !== currentRun) {
+      overlayNames = [compareMode];
+    }
+    const overlays = await Promise.all(
+      overlayNames.map(n => fetchJson(`/api/run?name=${encodeURIComponent(n)}`))
+    );
+    setConnectionState(true);
+    renderRun(data, overlays);
+  } catch (err) {
+    setConnectionState(false, err);
+  } finally {
+    pollInFlight = false;
   }
-  const overlays = await Promise.all(
-    overlayNames.map(n => fetch(`/api/run?name=${encodeURIComponent(n)}`).then(res => res.json()))
-  );
-  renderRun(data, overlays);
 }
 
 document.getElementById("runSelect").addEventListener("change", e => { currentRun = e.target.value; fetchRunsAndRender(); });
@@ -637,6 +698,7 @@ document.getElementById("compareSelect").addEventListener("change", e => { compa
 document.getElementById("logScale").addEventListener("change", () => { if (lastPayload) renderRun(lastPayload, lastOverlays); });
 document.getElementById("sampleStepSelect").addEventListener("change", () => { if (lastPayload) renderSamples(lastPayload); });
 document.getElementById("refreshBtn").addEventListener("click", fetchRunsAndRender);
+document.getElementById("retryNowBtn").addEventListener("click", fetchRunsAndRender);
 setInterval(() => { if (document.getElementById("autoRefresh").checked && !window.__EMBEDDED_PAYLOAD__) fetchRunsAndRender(); }, 5000);
 fetchRunsAndRender();
 </script>

@@ -44,3 +44,6 @@ def test_run_logger_and_static_report(tmp_path: Path) -> None:
     content = out_html.read_text(encoding="utf-8")
     assert "__EMBEDDED_PAYLOAD__" in content
     assert "The sky is blue because" in content
+    assert 'id="offlineBanner"' in content
+    assert "setConnectionState" in content
+    assert "[OFFLINE]" in content
