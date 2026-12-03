@@ -1,0 +1,30 @@
+# Phase 5.5 Architecture Search Arm 2: 3 + [4x3] + 3 (d=512, Outer GRU) at 300M tokens
+run_name: arch300m_arm2_3_4x3_3
+model_config: configs/model_39m_3_4x3_3_gru.yaml
+optimizer: muon
+total_tokens: 300000000
+seq_len: 2048
+micro_batch: 4
+grad_accum: 16
+peak_lr: 8.0e-4
+min_lr: 8.0e-5
+muon_lr: 0.015
+weight_decay: 0.05
+grad_clip: 1.0
+warmup_fraction: 0.04
+decay_fraction: 0.20
+decay_style: cosine
+compile_model: true
+activation_checkpointing: false
+seed: 1337
+log_interval: 50
+eval_interval: 300
+eval_val_batches: 16
+sample_count: 6
+sample_max_tokens: 112
+save_interval: 2500
+mixture:
+  edu-en: 0.45
+  cosmo: 0.25
+  code-starcoder: 0.17
+  finemath: 0.13

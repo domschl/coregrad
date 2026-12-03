@@ -67,7 +67,7 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 
 | Stage | Scope & Concrete Deliverable | Status |
 | --- | --- | :---: |
-| **Stage 2.1** | **5-Arm `n_1 + [4×3] + n_2` Architecture Search (`300M` tok/arm):** Run Arms 1–5 (`configs/train_arch_arm*.yaml`), compare BPB, grammar, 4-way, `rep4`, `loop_cos`, `tok/s`, and lock winning topology in `docs/EXPERIMENTS.md`. | **IN PROGRESS** |
+| **Stage 2.1** | **5-Arm `n_1 + [4×3] + n_2` Architecture Search (`300M` tok/arm):** Completed in [`EXPERIMENTS.md §5.7`](../docs/EXPERIMENTS.md). Two clear laws: (1) coda-heavy `2+[4×3]+4` (`0.9388`, `90.6%` grammar) beats `3+[4×3]+3` (`0.9424`) & `4+[4×3]+2` (`0.9460`) at exact iso-`38.94M`; (2) wide `d=640` `2+[4×3]+2` (`0.9255`, `50%` 4-way, `38%` rep4) beats deep `4+[4×3]+4` (`0.9343`) at matched non-emb params → combine into wide **`2 + [4×3] + 4`** (`~105M–135M`). | **COMPLETED** |
 | **Stage 2.2** | **Tier 1+2 Enriched SFT (`phase5_en_rag_v2`) + Plateau Stream Generator:** Tier 1+2 SFT built (`161,947` train, `0` cite mismatches). Add unique-seed `~300M`-token plateau reasoning stream builder (`80%` fresh procedural / `20%` `1×` human) for Stage A. | **SFT DONE / STREAM NEXT** |
 | **Stage 2.3** | **Baseline Check & English Scale-Up (`~100M–140M` Winning Topology, `ctx=4096`):** Optional quick Tier 1+2 eval on `32M-GRU`, then train winning English-only Outer-GRU (`~8.5B–10B` Stage A plateau + `1.0B` Stage B interleaved decay at `ctx=4096`). | **QUEUED** |
 | **Stage 2.4** | **GRPO / RLVR Anti-Fantasy & Doc-Then-`calc` Polish:** Extend GRPO prompt pool with real Wikipedia entity-matched traps and DROP/HotpotQA-style doc+calc tasks; polish post-decay checkpoint cleanly. | **QUEUED** |
