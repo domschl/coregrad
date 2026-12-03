@@ -17,6 +17,7 @@ from pathlib import Path
 from pyrenoia.config import load_local_paths
 from pyrenoia.synthetic import (
     generate_calc_tasks,
+    generate_doc_calc_trajectories,
     generate_dsl_tasks,
     generate_logic_tasks,
     generate_retrieval_tasks,
@@ -29,260 +30,11 @@ from pyrenoia.synthetic import (
     iter_svamp_trajectories,
     load_cached_public_tool_files,
 )
-from pyrenoia.synthetic.public_tools import _build_search_query, _random_doc_id
-from pyrenoia.tools import DEFAULT_SYSTEM_PROMPT, Turn, extract_citations, format_tool_call
-from pyrenoia.tools.dsl import safe_dsl as safe_calc
+from pyrenoia.tools import Turn, extract_citations
 
 
 def _turns_to_record(source: str, turns: list[Turn]) -> dict[str, object]:
     return {"source": source, "turns": [{"role": t.role, "content": t.content} for t in turns]}
-
-
-def _generate_doc_then_calc_trajectories(n: int, seed: int) -> list[dict[str, object]]:
-    """Generate realistic read-document-formula/numbers -> calc() -> cited-sentence trajectories."""
-    rng = random.Random(seed)
-    records: list[dict[str, object]] = []
-
-    entities_a = [
-        "Helios", "Vega", "Boreal", "Caspian", "Orpheus", "Meridian", "Kestrel", "Solstice",
-        "Altair", "Thales", "Kepler", "Arcturus", "Solvay", "Humboldt", "Lorentz", "Carnot",
-    ]
-    entities_b = [
-        "Lyra", "Taurus", "Polaris", "Aurelia", "Zephyr", "Caldera", "Nimbus", "Vesper",
-        "Draco", "Euclid", "Euler", "Faraday", "Maxwell", "Curie", "Gauss", "Noether",
-    ]
-    distractor_notes = [
-        ("Archive Policy", "All laboratory records are audited annually and stored in fireproof cabinets."),
-        ("Field Logistics", "Winter expeditions depart in October and carry backup battery packs."),
-        ("Instrument Log", "Calibration checks are logged in UTC with three significant digits."),
-        ("Editorial Note", "Historical figures are transcribed directly from original printed tables."),
-    ]
-
-    for i in range(n):
-        kind = i % 5
-        did_a = _random_doc_id(rng)
-        did_b = _random_doc_id(rng)
-        while did_b == did_a:
-            did_b = _random_doc_id(rng)
-        did_d = _random_doc_id(rng)
-        while did_d in {did_a, did_b}:
-            did_d = _random_doc_id(rng)
-        dist_title, dist_text = rng.choice(distractor_notes)
-
-        if kind == 0:
-            # Read physics/engineering formula from notes, then apply calc()
-            sub = rng.randrange(4)
-            if sub == 0:
-                th = rng.choice([400, 500, 600, 750, 800, 900, 1000])
-                tc = rng.choice([200, 250, 300, 350])
-                if tc >= th:
-                    tc = th // 2
-                title = "Thermodynamics Notes"
-                note = (
-                    "Carnot's theorem gives the maximum theoretical efficiency of a heat engine between "
-                    "a hot reservoir T_H and cold reservoir T_C as eta = 1 - T_C / T_H."
-                )
-                q = f"Using the Carnot formula in the notes, what is the maximum efficiency for a hot reservoir of {th} K and cold reservoir of {tc} K?"
-                expr = f"round(1 - {tc} / {th}, 4)"
-                val = safe_calc(expr)
-                pct = safe_calc(f"round((1 - {tc} / {th}) * 100, 2)")
-                ans = (
-                    f"According to {title}, Carnot efficiency is eta = 1 - T_C / T_H <|cite|>{did_a}<|/cite|>. "
-                    f"For T_H = {th} K and T_C = {tc} K, the maximum efficiency is {val} ({pct}%)."
-                )
-            elif sub == 1:
-                dist_km = rng.randint(60, 600)
-                hours = rng.choice([1.5, 2, 2.5, 3, 4, 5])
-                title = "Kinematics Reference"
-                note = "Average speed is computed as distance divided by elapsed time: v = d / t."
-                q = f"According to the kinematics reference, what is the average speed for {dist_km} km traveled in {hours} hours?"
-                expr = f"round({dist_km} / {hours}, 2)"
-                val = safe_calc(expr)
-                ans = (
-                    f"Using v = d / t from {title} <|cite|>{did_a}<|/cite|>, "
-                    f"the average speed is {val} km/h."
-                )
-            elif sub == 2:
-                mass = rng.randint(5, 120)
-                vol = rng.choice([2, 4, 5, 8, 10])
-                title = "Materials Handbook"
-                note = "Bulk density is defined as mass divided by volume: rho = m / V."
-                q = f"Using the density formula in the handbook, what is the density of a {mass} kg sample with volume {vol} m^3?"
-                expr = f"round({mass} / {vol}, 2)"
-                val = safe_calc(expr)
-                ans = (
-                    f"The Materials Handbook defines density as rho = m / V <|cite|>{did_a}<|/cite|>, "
-                    f"giving {val} kg/m^3."
-                )
-            else:
-                volts = rng.choice([12, 24, 110, 120, 220, 240])
-                amps = rng.choice([0.5, 1.5, 2, 2.5, 3, 4, 5])
-                title = "Electrical Engineering Notes"
-                note = "Electrical power in a DC circuit equals voltage multiplied by current: P = V * I."
-                q = f"Using the power formula in the electrical notes, how many watts are drawn at {volts} V and {amps} A?"
-                expr = f"round({volts} * {amps}, 2)"
-                val = safe_calc(expr)
-                ans = (
-                    f"According to {title}, power is P = V * I <|cite|>{did_a}<|/cite|>, "
-                    f"so at {volts} V and {amps} A the power is {val} watts."
-                )
-            sq = _build_search_query(q)
-            hits = [
-                {"doc_id": did_a, "title": title, "span": [0, len(note)], "text": note},
-                {"doc_id": did_d, "title": dist_title, "span": [0, len(dist_text)], "text": dist_text},
-            ]
-            rng.shuffle(hits)
-            turns = [
-                Turn("system", DEFAULT_SYSTEM_PROMPT),
-                Turn("user", q),
-                Turn("think", f"First search the documents for {sq}."),
-                Turn("call", format_tool_call("search", query=sq, k=3)),
-                Turn("result", json.dumps(hits, ensure_ascii=False)),
-                Turn("think", f"Document {did_a} gives the formula. Now compute {expr}."),
-                Turn("call", format_tool_call("calc", expr=expr)),
-                Turn("result", val),
-                Turn("think", f"The computed result is {val}."),
-                Turn("assistant", ans),
-            ]
-        elif kind == 1:
-            # Read birth & death year from one bio article -> compute age with calc()
-            person = f"{rng.choice(entities_a)} {rng.choice(entities_b)}"
-            birth = rng.randint(1550, 1940)
-            age = rng.randint(35, 92)
-            death = birth + age
-            note = f"{person} ({birth}–{death}) was a natural philosopher and author known for early observatory catalogs."
-            q = f"Using the birth and death years of {person} in the documents, how old were they when they died?"
-            sq = _build_search_query(q)
-            expr = f"{death} - {birth}"
-            val = safe_calc(expr)
-            hits = [
-                {"doc_id": did_a, "title": person, "span": [0, len(note)], "text": note},
-                {"doc_id": did_d, "title": dist_title, "span": [0, len(dist_text)], "text": dist_text},
-            ]
-            rng.shuffle(hits)
-            turns = [
-                Turn("system", DEFAULT_SYSTEM_PROMPT),
-                Turn("user", q),
-                Turn("think", f"Search the documents for {sq}."),
-                Turn("call", format_tool_call("search", query=sq, k=3)),
-                Turn("result", json.dumps(hits, ensure_ascii=False)),
-                Turn("think", f"Document {did_a} shows {person} lived from {birth} to {death}. Compute {expr}."),
-                Turn("call", format_tool_call("calc", expr=expr)),
-                Turn("result", val),
-                Turn("think", f"The age difference is {val} years."),
-                Turn(
-                    "assistant",
-                    f"{person} was born in {birth} and died in {death} <|cite|>{did_a}<|/cite|>, making them {val} years old.",
-                ),
-            ]
-        elif kind == 2:
-            # Two-doc numeric comparison (heights, populations, or years) -> 2 searches + calc()
-            ea = f"Mount {rng.choice(entities_a)}"
-            eb = f"Mount {rng.choice(entities_b)}"
-            while eb == ea:
-                eb = f"Mount {rng.choice(entities_b)}"
-            ha = rng.randint(4200, 8850)
-            hb = rng.randint(2500, ha - 150)
-            note_a = f"{ea} is a prominent summit with a surveyed elevation of {ha} meters above sea level."
-            note_b = f"{eb} is a volcanic peak rising to {hb} meters above sea level."
-            q = f"How many meters taller is {ea} than {eb} according to the documents?"
-            expr = f"{ha} - {hb}"
-            val = safe_calc(expr)
-            hits_a = [
-                {"doc_id": did_a, "title": ea, "span": [0, len(note_a)], "text": note_a},
-                {"doc_id": did_d, "title": dist_title, "span": [0, len(dist_text)], "text": dist_text},
-            ]
-            hits_b = [
-                {"doc_id": did_b, "title": eb, "span": [0, len(note_b)], "text": note_b},
-                {"doc_id": did_d, "title": dist_title, "span": [0, len(dist_text)], "text": dist_text},
-            ]
-            turns = [
-                Turn("system", DEFAULT_SYSTEM_PROMPT),
-                Turn("user", q),
-                Turn("think", f"Search for the elevation of {ea}."),
-                Turn("call", format_tool_call("search", query=f"{ea} elevation meters", k=3)),
-                Turn("result", json.dumps(hits_a, ensure_ascii=False)),
-                Turn("think", f"Now search for the elevation of {eb}."),
-                Turn("call", format_tool_call("search", query=f"{eb} elevation meters", k=3)),
-                Turn("result", json.dumps(hits_b, ensure_ascii=False)),
-                Turn("think", f"{ea} is {ha} m ({did_a}) and {eb} is {hb} m ({did_b}). Compute {expr}."),
-                Turn("call", format_tool_call("calc", expr=expr)),
-                Turn("result", val),
-                Turn("think", f"The difference is {val} meters."),
-                Turn(
-                    "assistant",
-                    f"{ea} is {ha} meters tall <|cite|>{did_a}<|/cite|> and {eb} is {hb} meters tall <|cite|>{did_b}<|/cite|>, so {ea} is {val} meters taller.",
-                ),
-            ]
-        elif kind == 3:
-            # Everyday multi-step word math (bill splitting, coffees + cake, etc.) -> calc()
-            n_items = rng.randint(2, 7)
-            unit_p = rng.choice([2.5, 3.25, 3.5, 4.0, 4.5, 5.25, 6.5])
-            shared = rng.choice([8, 10, 12, 14, 16, 18, 20, 24])
-            people = rng.choice([2, 3, 4])
-            item_name = rng.choice(["coffees", "tickets", "notebooks", "sandwiches", "books"])
-            shared_name = rng.choice(["cake", "pizza", "taxi fare", "delivery fee", "dessert"])
-            expr1 = f"{n_items} * {unit_p}"
-            v1 = safe_calc(expr1)
-            expr2 = f"round({v1} + {shared} / {people}, 2)"
-            v2 = safe_calc(expr2)
-            q = (
-                f"If I buy {n_items} {item_name} at {unit_p:.2f} euros each and split a {shared} euro "
-                f"{shared_name} equally among {people} people, how much do I pay in total?"
-            )
-            turns = [
-                Turn("system", DEFAULT_SYSTEM_PROMPT),
-                Turn("user", q),
-                Turn("think", f"First compute the cost of {n_items} {item_name}: {expr1}."),
-                Turn("call", format_tool_call("calc", expr=expr1)),
-                Turn("result", v1),
-                Turn("think", f"Add my share of the {shared_name}: {expr2}."),
-                Turn("call", format_tool_call("calc", expr=expr2)),
-                Turn("result", v2),
-                Turn("think", f"The total payment is {v2} euros."),
-                Turn(
-                    "assistant",
-                    f"The {n_items} {item_name} cost {v1} euros and your share of the {shared_name} is {safe_calc(f'round({shared}/{people}, 2)')} euros, for a total of {v2} euros.",
-                ),
-            ]
-        else:
-            # Casual direct arithmetic / percentage / equation solve
-            sub = rng.randrange(3)
-            if sub == 0:
-                a = rng.randint(1, 250)
-                b = rng.randint(1, 250)
-                op = rng.choice(["+", "-", "*"])
-                expr = f"{a} {op} {b}"
-                val = safe_calc(expr)
-                q = rng.choice([f"Please calculate {a}{op}{b}", f"What is {a} {op} {b}?", f"Compute {a} {op} {b}."])
-                ans = f"{a} {op} {b} = {val}."
-            elif sub == 1:
-                pct = rng.choice([5, 10, 12, 15, 18, 20, 25, 30])
-                base = rng.randint(20, 1200)
-                expr = f"round({base} * {pct} / 100, 2)"
-                val = safe_calc(expr)
-                q = f"Calculate {pct}% of {base}."
-                ans = f"{pct}% of {base} is {val}."
-            else:
-                a = rng.randint(2, 9)
-                x_val = rng.randint(2, 20)
-                b = rng.randint(1, 25)
-                c = a * x_val - b
-                expr = f"solve({a} * x - {b} - ({c}), x)"
-                val = safe_calc(expr)
-                q = f"Please solve {a}*x - {b} = {c} for x."
-                ans = f"Solving {a}*x - {b} = {c} gives x = {val}."
-            turns = [
-                Turn("system", DEFAULT_SYSTEM_PROMPT),
-                Turn("user", q),
-                Turn("think", f"Compute {expr} using calc."),
-                Turn("call", format_tool_call("calc", expr=expr)),
-                Turn("result", val),
-                Turn("think", f"The result is {val}."),
-                Turn("assistant", ans),
-            ]
-        records.append(_turns_to_record(f"doc_calc_{kind}", turns))
-    return records
 
 
 def _audit_records(records: list[dict[str, object]]) -> dict[str, int]:
@@ -372,7 +124,9 @@ def main() -> int:
     print(f"  rag-hard-abstain  : {len(abstain_recs):,}", flush=True)
 
     print("[5/9] Doc-then-calc + everyday word math + casual arithmetic...", flush=True)
-    doc_calc_recs = _generate_doc_then_calc_trajectories(args.n_doc_calc, seed=args.seed + 5)
+    doc_calc_recs = [
+        _turns_to_record(src, t) for src, t in generate_doc_calc_trajectories(args.n_doc_calc, seed=args.seed + 5)
+    ]
     records.extend(doc_calc_recs)
     print(f"  doc_calc + casual : {len(doc_calc_recs):,}", flush=True)
 

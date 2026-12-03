@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import time
@@ -9,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from pyrenoia.config import REPO_ROOT, load_local_paths, load_yaml
@@ -109,7 +111,11 @@ def _save_checkpoint(
 
 
 class _PackedSFTCycle:
-    """Cyclic packed assistant-masked SFT batch sampler for interleaved WSD mid-training."""
+    """Cyclic packed assistant-masked SFT batch sampler for interleaved WSD mid-training.
+
+    Supports either a `.jsonl` trajectory file (tokenized/packed on load) or a pre-packed
+    memory-mapped directory containing `ids.bin`, `mask.bin`, and `meta.json`.
+    """
 
     def __init__(
         self,
@@ -123,24 +129,63 @@ class _PackedSFTCycle:
         self.pad_id = tokenizer.pad_id
         self.batch_size = batch_size
         self.rng = random.Random(seed)
-        examples = load_encoded_sft_examples(jsonl_path, tokenizer, max_seq_len=seq_len)
-        if not examples:
-            raise ValueError(f"No valid SFT examples loaded from {jsonl_path}")
-        self.rows = pack_examples_to_rows(examples, seq_len=seq_len, pad_id=self.pad_id, seed=seed)
-        self.n_examples = len(examples)
-        self.order = list(range(len(self.rows)))
+        self.rows: list[tuple[list[int], list[int]]] | None = None
+        self._ids_mm: np.memmap | None = None
+        self._mask_mm: np.memmap | None = None
+
+        if jsonl_path.is_dir():
+            meta = json.loads((jsonl_path / "meta.json").read_text(encoding="utf-8"))
+            if int(meta["seq_len"]) != seq_len:
+                raise ValueError(
+                    f"Packed SFT memmap seq_len mismatch: {meta['seq_len']} != {seq_len}"
+                )
+            if int(meta["vocab_size"]) != tokenizer.vocab_size:
+                raise ValueError(
+                    f"Packed SFT memmap vocab_size mismatch: {meta['vocab_size']} != {tokenizer.vocab_size}"
+                )
+            self.num_rows = int(meta["num_rows"])
+            self.n_examples = int(meta.get("n_examples", self.num_rows))
+            row_width = seq_len + 1
+            self._ids_mm = np.memmap(
+                jsonl_path / "ids.bin", dtype=np.uint16, mode="r", shape=(self.num_rows, row_width)
+            )
+            self._mask_mm = np.memmap(
+                jsonl_path / "mask.bin", dtype=np.uint8, mode="r", shape=(self.num_rows, row_width)
+            )
+        else:
+            examples = load_encoded_sft_examples(jsonl_path, tokenizer, max_seq_len=seq_len)
+            if not examples:
+                raise ValueError(f"No valid SFT examples loaded from {jsonl_path}")
+            self.rows = pack_examples_to_rows(
+                examples, seq_len=seq_len, pad_id=self.pad_id, seed=seed
+            )
+            self.num_rows = len(self.rows)
+            self.n_examples = len(examples)
+
+        self.order = list(range(self.num_rows))
         self.rng.shuffle(self.order)
         self.cursor = 0
 
     def next_batch(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        batch: list[tuple[list[int], list[int]]] = []
-        while len(batch) < self.batch_size:
+        idxs: list[int] = []
+        while len(idxs) < self.batch_size:
             if self.cursor >= len(self.order):
                 self.rng.shuffle(self.order)
                 self.cursor = 0
-            batch.append(self.rows[self.order[self.cursor]])
+            idxs.append(self.order[self.cursor])
             self.cursor += 1
-        x, y = pack_sft_batch(batch, seq_len=self.seq_len, pad_id=self.pad_id)
+
+        if self._ids_mm is not None and self._mask_mm is not None:
+            ids = np.asarray(self._ids_mm[idxs], dtype=np.int64)
+            mask = np.asarray(self._mask_mm[idxs], dtype=np.bool_)
+            x = torch.from_numpy(ids[:, :-1])
+            y_ids = torch.from_numpy(ids[:, 1:])
+            y_mask = torch.from_numpy(mask[:, 1:])
+            y = torch.where(y_mask, y_ids, torch.full_like(y_ids, -100))
+        else:
+            assert self.rows is not None
+            batch = [self.rows[i] for i in idxs]
+            x, y = pack_sft_batch(batch, seq_len=self.seq_len, pad_id=self.pad_id)
         return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
 
 
@@ -262,7 +307,7 @@ def train_pretrain(
         )
         n_sft_micro = max(1, min(cfg.grad_accum, round(cfg.grad_accum * cfg.interleave_sft_ratio)))
         print(
-            f"[interleave] Loaded {sft_cycle.n_examples:,} SFT trajectories -> {len(sft_cycle.rows):,} packed rows | "
+            f"[interleave] Loaded {sft_cycle.n_examples:,} SFT trajectories -> {sft_cycle.num_rows:,} packed rows | "
             f"ratio={n_sft_micro}/{cfg.grad_accum} ({100.0 * n_sft_micro / cfg.grad_accum:.1f}% masked SFT)",
             flush=True,
         )

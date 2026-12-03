@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from pyrenoia.config import load_local_paths, load_yaml
@@ -128,6 +129,54 @@ def pack_examples_to_rows(
         rows.append((cur_ids, cur_lbl))
 
     return rows
+
+
+def write_packed_sft_memmap(
+    rows: list[tuple[list[int], list[int]]],
+    out_dir: Path,
+    *,
+    seq_len: int,
+    vocab_size: int,
+    n_examples: int,
+    extra_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Write packed (ids, labels) SFT rows into uint16/uint8 memory-mapped binary files."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    row_width = seq_len + 1
+    valid_rows = [
+        (ids[:row_width], lbls[:row_width])
+        for ids, lbls in rows
+        if len(ids) == row_width and len(lbls) == row_width and any(x != -100 for x in lbls[1:])
+    ]
+    num_rows = len(valid_rows)
+    if num_rows == 0:
+        raise ValueError("Cannot write packed SFT memmap with 0 valid rows")
+
+    ids_arr = np.empty((num_rows, row_width), dtype=np.uint16)
+    mask_arr = np.empty((num_rows, row_width), dtype=np.uint8)
+    for idx, (ids, lbls) in enumerate(valid_rows):
+        ids_arr[idx] = np.asarray(ids, dtype=np.uint16)
+        mask_arr[idx] = np.asarray([1 if x != -100 else 0 for x in lbls], dtype=np.uint8)
+        assert mask_arr[idx, 1:].any(), f"Row {idx} has no trainable target tokens"
+
+    ids_arr.tofile(out_dir / "ids.bin")
+    mask_arr.tofile(out_dir / "mask.bin")
+
+    total_tokens = num_rows * seq_len
+    trainable_tokens = int(mask_arr[:, 1:].sum())
+    meta: dict[str, Any] = {
+        "num_rows": num_rows,
+        "seq_len": seq_len,
+        "vocab_size": vocab_size,
+        "n_examples": n_examples,
+        "total_tokens": total_tokens,
+        "trainable_tokens": trainable_tokens,
+        "trainable_fraction": round(trainable_tokens / max(total_tokens, 1), 6),
+    }
+    if extra_meta:
+        meta.update(extra_meta)
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
 
 
 def pack_sft_batch(

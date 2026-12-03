@@ -1,0 +1,33 @@
+# Plan 002 Stage 2.3 — Stage A WSD Plateau (0 -> 8.5B tokens, ctx=4096)
+# 93.75% clean English corpus + 6.25% (1/16) unique-seed procedural reasoning stream
+run_name: pyrenoia_65m_en_v2_stageA_plateau
+model_config: configs/model_65m_4_4x3_4_d640_gru_4k.yaml
+optimizer: muon
+total_tokens: 8500000000
+seq_len: 4096
+micro_batch: 2
+grad_accum: 16
+peak_lr: 8.0e-4
+min_lr: 8.0e-5
+muon_lr: 0.015
+weight_decay: 0.05
+grad_clip: 1.0
+warmup_fraction: 0.02
+decay_fraction: 0.0
+decay_style: cosine
+interleave_sft_jsonl: data/phase5_en_rag_v2/plateau_stream_4096
+interleave_sft_ratio: 0.0625
+compile_model: true
+activation_checkpointing: false
+seed: 2026
+log_interval: 50
+eval_interval: 1000
+eval_val_batches: 16
+sample_count: 6
+sample_max_tokens: 112
+save_interval: 8000
+mixture:
+  edu-en: 0.45
+  cosmo: 0.25
+  code-starcoder: 0.17
+  finemath: 0.13

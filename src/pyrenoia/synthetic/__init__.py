@@ -3,6 +3,7 @@ from pyrenoia.synthetic.dsl_gen import VerifiableDSLTask, generate_dsl_tasks
 from pyrenoia.synthetic.logic_gen import VerifiableLogicTask, generate_logic_tasks
 from pyrenoia.synthetic.public_tools import (
     convert_gsm8k_row,
+    generate_doc_calc_trajectories,
     iter_drop_trajectories,
     iter_entity_matched_abstain_trajectories,
     iter_glaive_trajectories,
@@ -24,6 +25,7 @@ __all__ = [
     "VerifiableRetrievalTask",
     "convert_gsm8k_row",
     "generate_calc_tasks",
+    "generate_doc_calc_trajectories",
     "generate_dsl_tasks",
     "generate_logic_tasks",
     "generate_retrieval_tasks",
