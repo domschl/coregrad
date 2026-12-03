@@ -35,10 +35,10 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 
 2. **`n_1 + [loop] + n_2` Architecture Search:**
    - The `4×3` Outer-GRU loop already handles symbolic/multi-step reasoning well; the bottleneck is the semantic "glue" mapping human language into latent reasoning space (`n_1` full-context prelude layers) and back into fluent, faithful grounded prose (`n_2` full-context coda layers).
-   - Run a controlled **5-arm `300M`-token sweep** (`seed=1337`, `muon_lr=0.015, wd=0.05`, `ctx=2048`) comparing:
+   - Run a controlled **`300M`-token sweep** (`seed=1337`, `muon_lr=0.015, wd=0.05`, `ctx=2048`) comparing:
      - **Iso-parameter asymmetry triad (`38.94M`, `18` eff layers):** `4 + [4×3] + 2` (encoder-heavy) vs. `3 + [4×3] + 3` (balanced) vs. `2 + [4×3] + 4` (decoder-heavy).
-     - **Interface depth vs. width (`~36.5–37.0M` non-emb):** `4 + [4×3] + 4` (`d=512`, `44.84M`, `20` eff layers) vs. `2 + [4×3] + 2` (`d=640`, `47.53M`, `16` eff layers).
-   - Monitor `loop_cos` and `loop_gate_mean` on every arm to verify larger `(n_1, n_2)` interfaces do not induce a lazy loop.
+     - **Interface depth vs. width (`d=512 → 640`):** `4 + [4×3] + 4` (`d=512`, `44.84M`, `20` eff layers) vs. `2 + [4×3] + 2` (`d=640`, `47.53M`, `16` eff layers) vs. **Arm 6 (`d=640/1664`, `4 + [4×3] + 4`, `65.23M`, `20` eff layers)**.
+   - Monitor `loop_cos` and `loop_gate_mean` on every arm to verify larger `(n_1, n_2)` interfaces do not induce a lazy loop (and rely on early Stage A procedural reasoning mixing to keep gradient pressure on the recurrent core).
 
 3. **Enriched Reasoning & Grounded RAG Curriculum (Tier 1 + Tier 2):**
    - Built in `data/phase5_en_rag_v2/sft/` (**`161,947` train / `2,000` val**, **`113,307 / 113,307` citations verified, `0` mismatches**) via [`scripts/prepare_en_rag_sft.py`](../scripts/prepare_en_rag_sft.py):
@@ -67,9 +67,9 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 
 | Stage | Scope & Concrete Deliverable | Status |
 | --- | --- | :---: |
-| **Stage 2.1** | **5-Arm `n_1 + [4×3] + n_2` Architecture Search (`300M` tok/arm):** Completed in [`EXPERIMENTS.md §5.7`](../docs/EXPERIMENTS.md). Two clear laws: (1) coda-heavy `2+[4×3]+4` (`0.9388`, `90.6%` grammar) beats `3+[4×3]+3` (`0.9424`) & `4+[4×3]+2` (`0.9460`) at exact iso-`38.94M`; (2) wide `d=640` `2+[4×3]+2` (`0.9255`, `50%` 4-way, `38%` rep4) beats deep `4+[4×3]+4` (`0.9343`) at matched non-emb params → combine into wide **`2 + [4×3] + 4`** (`~105M–135M`). | **COMPLETED** |
+| **Stage 2.1** | **6-Arm `n_1 + [4×3] + n_2` Architecture Search (`300M` tok/arm):** Completed in [`EXPERIMENTS.md §5.7`](../docs/EXPERIMENTS.md). At iso-`38.94M`, coda-heavy `2+[4×3]+4` (`0.9388`) beat `3+[4×3]+3` (`0.9424`) and `4+[4×3]+2` (`0.9460`); **Arm 6 (`d=640/1664`, `4+[4×3]+4`, `65.23M`)** combined width with deeper prelude+coda to sweep every metric: **`0.9130` BPB** (`−0.0125` vs. Arm 5), steepest `900→2288` slope (`−0.1618`), lowest `rep4(T0.7)=9%`, active loop (`loop_cos=0.882, gate=0.71`), and `58.0k tok/s` (`5.87 GB` VRAM). | **COMPLETED** |
 | **Stage 2.2** | **Tier 1+2 Enriched SFT (`phase5_en_rag_v2`) + Plateau Stream Generator:** Tier 1+2 SFT built (`161,947` train, `0` cite mismatches). Add unique-seed `~300M`-token plateau reasoning stream builder (`80%` fresh procedural / `20%` `1×` human) for Stage A. | **SFT DONE / STREAM NEXT** |
-| **Stage 2.3** | **Baseline Check & English Scale-Up (`~100M–140M` Winning Topology, `ctx=4096`):** Optional quick Tier 1+2 eval on `32M-GRU`, then train winning English-only Outer-GRU (`~8.5B–10B` Stage A plateau + `1.0B` Stage B interleaved decay at `ctx=4096`). | **QUEUED** |
+| **Stage 2.3** | **English Scale-Up (`65M d=640 4+[4×3]+4`, `ctx=4096`):** Train `pyrenoia-65m-4-4x3-4-d640-gru` (`65.23M` / `54.74M` non-emb, `~5B tok/day` on 1× RTX 4070 Ti) through `~8.5B–10B` Stage A plateau (`6.25%` procedural stream) + `1.0B` Stage B interleaved decay (`25–30%` Tier 1+2 SFT) at `ctx=4096`. | **QUEUED** |
 | **Stage 2.4** | **GRPO / RLVR Anti-Fantasy & Doc-Then-`calc` Polish:** Extend GRPO prompt pool with real Wikipedia entity-matched traps and DROP/HotpotQA-style doc+calc tasks; polish post-decay checkpoint cleanly. | **QUEUED** |
 | **Stage 2.5** | **Open-KB Release Quality Gate:** Pass every threshold below on `simple_wiki_leads` (`209,666` articles) and live interactive `pyrenoia chat` (plus optional `20231101.en` top-`500k` Wikipedia leads check) before preparing PyPI / GitHub / HF `v1.0.0`. | **GATE** |
 

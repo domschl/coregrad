@@ -1,0 +1,18 @@
+# Architecture Search Arm 6 (wide + deep-balanced): 4 prelude + [4 core x 3 loops] + 4 coda = 20 eff layers (d=640, Outer GRU)
+name: pyrenoia-65m-4-4x3-4-d640-gru
+vocab_size: 16384
+max_seq_len: 2048
+n_layer: 12
+d_model: 640
+n_heads: 10
+n_kv_heads: 5
+d_ff: 1664
+rope_theta: 10000.0
+norm_eps: 1.0e-6
+qk_norm: true
+tie_embeddings: true
+n_loops: 3
+loop_start: 4
+loop_end: 8
+loop_step_embed: true
+loop_mode: gru
