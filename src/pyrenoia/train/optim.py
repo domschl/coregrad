@@ -134,7 +134,7 @@ def build_optimizer(
         )
         if optimizer_type == "muon" and p.ndim == 2 and not is_embed_or_head:
             muon_params.append(p)
-        elif p.ndim >= 2 and "loop_emb" not in name:
+        elif p.ndim >= 2:
             decay_params.append(p)
         else:
             nodecay_params.append(p)
