@@ -596,6 +596,21 @@ Implemented `loop_mode: "nested_gru"` in [`src/pyrenoia/model/transformer.py`](.
 
 - **Takeaway:** Both fast (`gate=0.708`) and slow (`gate=0.670`) Outer-GRU loops remained active and stable (`wRMS=0.080`, `actRMS=11.7`, steepest `-0.1679` slope, `41.7%` 4-way), finishing essentially tied with Arm 6 (`+0.0019` BPB) at `-5.9%` throughput (`54.6k` vs `58.0k tok/s`). Because flat `Outer-GRU` is simpler, faster, and slightly ahead on `BPB` and `rep4`, **Plan 003 retains flat `Outer-GRU` (`4+[5×3]+5` / `4+[4×3]+4`) as the default** while keeping `nested_gru` available in `PyrenoiaLM`.
 
+### 5.12 Plan 003 Stage 3.0 Iso-FLOP Loop-Allocation Study — Arms 6, 7, 8, & 9 (`300M` Tokens, `L=20`)
+
+To test whether `4 + [4×3] + 4` (`60%` of FLOPs inside the shared loop) over-invests compute in recurrence at the expense of unique semantic parameters, we ran **Arm 8** (`4 + [4×2] + 8`, `82.93M` / `72.44M` non-emb, `40%` loop) and **Arm 9** (`20L` Dense, `98.99M` / `88.50M` non-emb, `0%` loop) at exact iso-FLOPs (`20` effective layers, `d=640/1664`, `ctx=2048`, `seed=1337`, Muon `0.015 / wd=0.05`):
+
+| Arm (`d=640/1664`, `20` eff L) | Loop Share | Phys (Non-Emb) | **Best BPB** | `edu / cosmo / code / math` | `900→2288` Slope | `grammar` / `4-way` | `wRMS` / `actRMS` | Speed / VRAM |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm 6 (`4+[4×3]+4`, `gru`)** | `60%` | `65.2M` (`54.7M`) | `0.9130` | `1.1525 / 0.7188 / 0.7128 / 1.0679` | `-0.1618` | `87.5%` / `37.5%` | `0.086` / `14.9` | `58.0k tok/s` / `5.87 GB` |
+| **Arm 7 (`nested_gru`)** | `60%` | `66.9M` (`56.4M`) | `0.9149` | `1.1529 / 0.7191 / 0.7181 / 1.0696` | `-0.1679` | `84.4%` / `41.7%` | **`0.080` / `11.7`** | `54.6k tok/s` / `6.27 GB` |
+| **Arm 8 (`4+[4×2]+8`, `gru`)** | **`40%`** | `82.9M` (`72.4M`) | **`0.9089`** | `1.1479 /` **`0.7104`** `/ 0.7180 / 1.0592` | **`-0.1683`** | `87.5%` / **`41.7%`** | `0.090` / `20.0` | `58.5k tok/s` / `5.99 GB` |
+| **Arm 9 (`20L` Dense)** | `0%` | `99.0M` (`88.5M`) | `0.9100` | **`1.1477`** `/ 0.7117 / 0.7217 /` **`1.0587`** | `-0.1652` | **`90.6%` / `41.7%`** | `0.093` / `25.3` | **`60.5k tok/s` / `5.95 GB`** |
+
+- **Key Findings:**
+  1. **Light-Loop Coda-Heavy (`4 + [4×2] + 8`) Beat Both `60%` Loop AND `0%` Loop Dense:** Shifting compute from a `3×` loop to a `2×` loop + `8` unshared coda layers improved BPB by **`−0.0041`** over Arm 6 (`0.9089` vs `0.9130`) and **`−0.0011`** over `20L` Dense (`0.9100`), with the **steepest late slope (`−0.1683`)**, slightly faster throughput (`58.5k tok/s`), and almost identical VRAM (`5.99 GB`).
+  2. **Complementarity of Dense Capacity + Loop Inductive Bias:** `20L` Dense beat `Arm 6` on knowledge/prose (`edu-en` `1.1477`, `finemath` `1.0587`) while looped cores (`Arm 6` `0.7128`, `Arm 8` `0.7180`) beat Dense (`0.7217`) on algorithmic `code-starcoder` and kept `actRMS` cooler (`14.9–20.0` vs `25.3`). **Arm 8 (`4+[4×2]+8`) combines both**, unlocking **`201.37M` (`184.59M` non-emb)** at `d=1024` for Plan 003 at the exact same `20` effective layers.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.

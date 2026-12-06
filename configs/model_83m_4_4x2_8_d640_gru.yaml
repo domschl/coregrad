@@ -1,0 +1,18 @@
+# Plan 003 Stage 3.0 Arm 8 (Light-Loop Coda-Heavy): 4 + [4x2] + 8 = 20 eff layers (d=640, Outer GRU)
+name: pyrenoia-83m-4-4x2-8-d640-gru
+vocab_size: 16384
+max_seq_len: 2048
+n_layer: 16
+d_model: 640
+n_heads: 10
+n_kv_heads: 5
+d_ff: 1664
+rope_theta: 10000.0
+norm_eps: 1.0e-6
+qk_norm: true
+tie_embeddings: true
+n_loops: 2
+loop_start: 4
+loop_end: 8
+loop_step_embed: true
+loop_mode: gru

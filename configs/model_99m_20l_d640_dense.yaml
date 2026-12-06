@@ -1,0 +1,18 @@
+# Plan 003 Stage 3.0 Arm 9 (Pure Dense Iso-FLOP Baseline): 20L unshared = 20 eff layers (d=640)
+name: pyrenoia-99m-20l-d640-dense
+vocab_size: 16384
+max_seq_len: 2048
+n_layer: 20
+d_model: 640
+n_heads: 10
+n_kv_heads: 5
+d_ff: 1664
+rope_theta: 10000.0
+norm_eps: 1.0e-6
+qk_norm: true
+tie_embeddings: true
+n_loops: 1
+loop_start: 0
+loop_end: 20
+loop_step_embed: false
+loop_mode: add
