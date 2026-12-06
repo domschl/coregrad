@@ -1,0 +1,20 @@
+# Plan 003 Stage 3.0 Arm 7 (HRM-Style Fast/Slow Nested Loop): 4 + [[L(2)x2 -> H(2)] x 2] + 4 = 20 eff layers (d=640)
+name: pyrenoia-65m-4-nested-2x2-2-x2-4-d640-gru
+vocab_size: 16384
+max_seq_len: 2048
+n_layer: 12
+d_model: 640
+n_heads: 10
+n_kv_heads: 5
+d_ff: 1664
+rope_theta: 10000.0
+norm_eps: 1.0e-6
+qk_norm: true
+tie_embeddings: true
+n_loops: 2
+loop_start: 4
+loop_end: 8
+loop_step_embed: true
+loop_mode: nested_gru
+inner_loops: 2
+inner_split: 2

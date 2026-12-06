@@ -117,3 +117,50 @@ def test_gru_loop_and_rms_add_with_health_vitals() -> None:
         assert "loop_cos" in vitals
         if mode == "gru":
             assert 0.0 < vitals["loop_gate_mean"] < 1.0
+
+
+def test_nested_gru_fast_slow_loop_and_optimizer_decay() -> None:
+    from pyrenoia.train.optim import build_optimizer
+
+    torch.manual_seed(11)
+    cfg = ModelConfig(
+        name="tiny-nested-gru",
+        vocab_size=128,
+        max_seq_len=64,
+        n_layer=12,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        d_ff=128,
+        n_loops=2,
+        inner_loops=2,
+        inner_split=2,
+        loop_start=4,
+        loop_end=8,
+        loop_step_embed=True,
+        loop_mode="nested_gru",
+    )
+    assert cfg.effective_layers == 20
+    m = PyrenoiaLM(cfg)
+    assert len(m.iter_execution_steps()) == 20
+
+    x = torch.randint(0, 128, (2, 12))
+    y = torch.randint(0, 128, (2, 12))
+    _, loss = m(x, y)
+    assert loss is not None and torch.isfinite(loss)
+    loss.backward()
+
+    assert m.loop_emb is not None and m.loop_emb.grad is not None
+    assert m.outer_loop_emb is not None and m.outer_loop_emb.grad is not None
+    assert m.loop_fast_gate_proj.weight.grad is not None
+    assert m.loop_slow_gate_proj.weight.grad is not None
+
+    vitals = m.compute_health_vitals(x[:1])
+    for key in ("loop_cos", "loop_gate_mean", "fast_loop_cos", "fast_gate_mean", "slow_gate_mean"):
+        assert key in vitals
+
+    opt = build_optimizer(m, optimizer_type="muon", lr=8e-4, muon_lr=0.015, weight_decay=0.05)
+    adam_groups = opt.optimizers[1].param_groups
+    decay_ids = {id(p) for p in adam_groups[0]["params"]}
+    assert id(m.loop_emb) in decay_ids
+    assert id(m.outer_loop_emb) in decay_ids

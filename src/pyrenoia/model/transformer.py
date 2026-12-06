@@ -43,7 +43,9 @@ class ModelConfig:
     loop_start: int = 0
     loop_end: int | None = None
     loop_step_embed: bool = False
-    loop_mode: str = "add"  # "add" (legacy) | "rms_add" (scale-safe) | "gru" (outer gated depth-RNN + prelude re-injection)
+    loop_mode: str = "add"  # "add" | "rms_add" | "gru" | "nested_gru"
+    inner_loops: int = 1
+    inner_split: int | None = None
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -54,22 +56,42 @@ class ModelConfig:
             )
         if self.n_loops < 1:
             raise ValueError(f"n_loops must be >= 1, got {self.n_loops}")
-        if self.loop_mode not in ("add", "rms_add", "gru"):
+        if self.loop_mode not in ("add", "rms_add", "gru", "nested_gru"):
             raise ValueError(f"Unsupported loop_mode: {self.loop_mode!r}")
         end = self.n_layer if self.loop_end is None else self.loop_end
         if not (0 <= self.loop_start < end <= self.n_layer):
             raise ValueError(
                 f"Invalid loop slice [{self.loop_start}:{end}] for n_layer={self.n_layer}"
             )
+        if self.loop_mode == "nested_gru" and self.n_loops > 1:
+            core = end - self.loop_start
+            if self.inner_loops < 1:
+                raise ValueError(f"inner_loops must be >= 1, got {self.inner_loops}")
+            if core < 2:
+                raise ValueError(f"nested_gru requires core >= 2 layers, got {core}")
+            split = core // 2 if self.inner_split is None else self.inner_split
+            if not (1 <= split < core):
+                raise ValueError(
+                    f"Invalid inner_split={split} for core={core} (must be in [1, {core - 1}])"
+                )
 
     @property
     def resolved_loop_end(self) -> int:
         return self.n_layer if self.loop_end is None else self.loop_end
 
     @property
+    def resolved_inner_split(self) -> int:
+        core = self.resolved_loop_end - self.loop_start
+        return core // 2 if self.inner_split is None else self.inner_split
+
+    @property
     def effective_layers(self) -> int:
         end = self.resolved_loop_end
         core = end - self.loop_start
+        if self.loop_mode == "nested_gru" and self.n_loops > 1:
+            fast_n = self.resolved_inner_split
+            slow_n = core - fast_n
+            return self.loop_start + self.n_loops * (self.inner_loops * fast_n + slow_n) + (self.n_layer - end)
         return self.loop_start + self.n_loops * core + (self.n_layer - end)
 
     @property
@@ -186,17 +208,34 @@ class PyrenoiaLM(nn.Module):
         self.blocks = nn.ModuleList([TransformerBlock(cfg) for _ in range(cfg.n_layer)])
         self.final_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
         self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
+        self.use_gru_loop = cfg.n_loops > 1 and cfg.loop_mode == "gru"
+        self.use_nested_gru_loop = cfg.n_loops > 1 and cfg.loop_mode == "nested_gru"
+        n_loop_embs = cfg.n_loops * cfg.inner_loops if self.use_nested_gru_loop else cfg.n_loops
         self.loop_emb: nn.Parameter | None = (
-            nn.Parameter(torch.zeros(cfg.n_loops, cfg.d_model))
+            nn.Parameter(torch.zeros(n_loop_embs, cfg.d_model))
             if (cfg.n_loops > 1 and cfg.loop_step_embed)
             else None
         )
-        self.use_gru_loop = cfg.n_loops > 1 and cfg.loop_mode == "gru"
+        self.outer_loop_emb: nn.Parameter | None = (
+            nn.Parameter(torch.zeros(cfg.n_loops, cfg.d_model))
+            if (self.use_nested_gru_loop and cfg.loop_step_embed)
+            else None
+        )
         if self.use_gru_loop:
             self.loop_e0_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
             self.loop_s_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
             self.loop_in_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=False)
             self.loop_gate_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=True)
+        elif self.use_nested_gru_loop:
+            self.loop_e0_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
+            self.loop_fast_s_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
+            self.loop_fast_h_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
+            self.loop_fast_in_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=False)
+            self.loop_fast_gate_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=True)
+            self.loop_slow_s_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
+            self.loop_slow_l_norm = RMSNorm(cfg.d_model, eps=cfg.norm_eps)
+            self.loop_slow_in_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=False)
+            self.loop_slow_gate_proj = nn.Linear(cfg.d_model * 2, cfg.d_model, bias=True)
 
         if cfg.tie_embeddings:
             self.lm_head.weight = self.tok_emb.weight
@@ -210,6 +249,19 @@ class PyrenoiaLM(nn.Module):
             # Start gate moderately open (~0.62) so depth passes learn cleanly from step 0
             nn.init.constant_(self.loop_gate_proj.bias, 0.5)
             nn.init.normal_(self.loop_in_proj.weight, mean=0.0, std=0.02 / math.sqrt(2.0 * cfg.n_loops))
+        elif self.use_nested_gru_loop:
+            nn.init.constant_(self.loop_fast_gate_proj.bias, 0.5)
+            nn.init.constant_(self.loop_slow_gate_proj.bias, 0.5)
+            nn.init.normal_(
+                self.loop_fast_in_proj.weight,
+                mean=0.0,
+                std=0.02 / math.sqrt(2.0 * cfg.n_loops * cfg.inner_loops),
+            )
+            nn.init.normal_(
+                self.loop_slow_in_proj.weight,
+                mean=0.0,
+                std=0.02 / math.sqrt(2.0 * cfg.n_loops),
+            )
         # Scale residual output projections by effective execution depth
         residual_std = 0.02 / math.sqrt(2.0 * cfg.effective_layers)
         for block in self.blocks:
@@ -244,10 +296,24 @@ class PyrenoiaLM(nn.Module):
         start = self.cfg.loop_start
         end = self.cfg.resolved_loop_end
         steps: list[tuple[int | None, TransformerBlock]] = [(None, self.blocks[i]) for i in range(start)]
-        for loop_idx in range(self.cfg.n_loops):
-            for offset, i in enumerate(range(start, end)):
-                emb_idx = loop_idx if (offset == 0 and self.loop_emb is not None) else None
-                steps.append((emb_idx, self.blocks[i]))
+        if self.use_nested_gru_loop:
+            mid = start + self.cfg.resolved_inner_split
+            for outer_idx in range(self.cfg.n_loops):
+                for inner_idx in range(self.cfg.inner_loops):
+                    for offset, i in enumerate(range(start, mid)):
+                        emb_idx = (
+                            outer_idx * self.cfg.inner_loops + inner_idx
+                            if (offset == 0 and self.loop_emb is not None)
+                            else None
+                        )
+                        steps.append((emb_idx, self.blocks[i]))
+                for i in range(mid, end):
+                    steps.append((None, self.blocks[i]))
+        else:
+            for loop_idx in range(self.cfg.n_loops):
+                for offset, i in enumerate(range(start, end)):
+                    emb_idx = loop_idx if (offset == 0 and self.loop_emb is not None) else None
+                    steps.append((emb_idx, self.blocks[i]))
         for i in range(end, self.cfg.n_layer):
             steps.append((None, self.blocks[i]))
         return steps
@@ -290,6 +356,34 @@ class PyrenoiaLM(nn.Module):
                     for i in range(start, end):
                         h = self._run_block(self.blocks[i], h, cos, sin)
                     x = (1.0 - z) * x + z * h
+            elif self.use_nested_gru_loop:
+                mid = start + self.cfg.resolved_inner_split
+                e0 = self.loop_e0_norm(x)
+                h_high = x
+                h_low = x
+                for outer_idx in range(self.cfg.n_loops):
+                    for inner_idx in range(self.cfg.inner_loops):
+                        s_low = self.loop_fast_s_norm(h_low)
+                        cond_low = self.loop_fast_h_norm(h_high) + e0
+                        cat_low = torch.cat((s_low, cond_low), dim=-1)
+                        z_low = torch.sigmoid(self.loop_fast_gate_proj(cat_low))
+                        cand_low = s_low + self.loop_fast_in_proj(F.silu(cat_low))
+                        if self.loop_emb is not None:
+                            cand_low = cand_low + self.loop_emb[outer_idx * self.cfg.inner_loops + inner_idx]
+                        for i in range(start, mid):
+                            cand_low = self._run_block(self.blocks[i], cand_low, cos, sin)
+                        h_low = (1.0 - z_low) * h_low + z_low * cand_low
+                    s_high = self.loop_slow_s_norm(h_high)
+                    s_low_out = self.loop_slow_l_norm(h_low)
+                    cat_high = torch.cat((s_high, s_low_out), dim=-1)
+                    z_high = torch.sigmoid(self.loop_slow_gate_proj(cat_high))
+                    cand_high = s_high + self.loop_slow_in_proj(F.silu(cat_high))
+                    if self.outer_loop_emb is not None:
+                        cand_high = cand_high + self.outer_loop_emb[outer_idx]
+                    for i in range(mid, end):
+                        cand_high = self._run_block(self.blocks[i], cand_high, cos, sin)
+                    h_high = (1.0 - z_high) * h_high + z_high * cand_high
+                x = h_high
             else:
                 for loop_idx in range(self.cfg.n_loops):
                     if self.loop_emb is not None:
@@ -331,6 +425,9 @@ class PyrenoiaLM(nn.Module):
 
         loop_cos: float | None = None
         loop_gate_mean: float | None = None
+        fast_loop_cos: float | None = None
+        fast_gate_mean: float | None = None
+        slow_gate_mean: float | None = None
         if self.cfg.n_loops == 1:
             for block in self.blocks:
                 x = block(x, cos, sin)
@@ -358,6 +455,48 @@ class PyrenoiaLM(nn.Module):
                     loop_cos = float(F.cosine_similarity(prev, cur, dim=-1).mean().item())
                     prev = cur
                 loop_gate_mean = sum(gate_vals) / max(len(gate_vals), 1)
+            elif self.use_nested_gru_loop:
+                mid = start + self.cfg.resolved_inner_split
+                e0 = self.loop_e0_norm(x)
+                h_high = x
+                h_low = x
+                fast_gates: list[float] = []
+                slow_gates: list[float] = []
+                prev_low = h_low.float()
+                for outer_idx in range(self.cfg.n_loops):
+                    for inner_idx in range(self.cfg.inner_loops):
+                        s_low = self.loop_fast_s_norm(h_low)
+                        cond_low = self.loop_fast_h_norm(h_high) + e0
+                        cat_low = torch.cat((s_low, cond_low), dim=-1)
+                        z_low = torch.sigmoid(self.loop_fast_gate_proj(cat_low))
+                        fast_gates.append(float(z_low.float().mean().item()))
+                        cand_low = s_low + self.loop_fast_in_proj(F.silu(cat_low))
+                        if self.loop_emb is not None:
+                            cand_low = cand_low + self.loop_emb[outer_idx * self.cfg.inner_loops + inner_idx]
+                        for i in range(start, mid):
+                            cand_low = self.blocks[i](cand_low, cos, sin)
+                        h_low = (1.0 - z_low) * h_low + z_low * cand_low
+                        cur_low = h_low.float()
+                        fast_loop_cos = float(F.cosine_similarity(prev_low, cur_low, dim=-1).mean().item())
+                        prev_low = cur_low
+                    s_high = self.loop_slow_s_norm(h_high)
+                    s_low_out = self.loop_slow_l_norm(h_low)
+                    cat_high = torch.cat((s_high, s_low_out), dim=-1)
+                    z_high = torch.sigmoid(self.loop_slow_gate_proj(cat_high))
+                    slow_gates.append(float(z_high.float().mean().item()))
+                    cand_high = s_high + self.loop_slow_in_proj(F.silu(cat_high))
+                    if self.outer_loop_emb is not None:
+                        cand_high = cand_high + self.outer_loop_emb[outer_idx]
+                    for i in range(mid, end):
+                        cand_high = self.blocks[i](cand_high, cos, sin)
+                    h_high = (1.0 - z_high) * h_high + z_high * cand_high
+                    cur = h_high.float()
+                    loop_cos = float(F.cosine_similarity(prev, cur, dim=-1).mean().item())
+                    prev = cur
+                x = h_high
+                fast_gate_mean = sum(fast_gates) / max(len(fast_gates), 1)
+                slow_gate_mean = sum(slow_gates) / max(len(slow_gates), 1)
+                loop_gate_mean = 0.5 * (fast_gate_mean + slow_gate_mean)
             else:
                 for loop_idx in range(self.cfg.n_loops):
                     if self.loop_emb is not None:
@@ -389,6 +528,12 @@ class PyrenoiaLM(nn.Module):
             out["loop_cos"] = round(loop_cos, 4)
         if loop_gate_mean is not None:
             out["loop_gate_mean"] = round(loop_gate_mean, 4)
+        if fast_loop_cos is not None:
+            out["fast_loop_cos"] = round(fast_loop_cos, 4)
+        if fast_gate_mean is not None:
+            out["fast_gate_mean"] = round(fast_gate_mean, 4)
+        if slow_gate_mean is not None:
+            out["slow_gate_mean"] = round(slow_gate_mean, 4)
         return out
 
     @torch.no_grad()

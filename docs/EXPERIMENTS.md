@@ -585,6 +585,17 @@ To isolate **SFT data quality** from **model scale (`65M`) and pretraining corpu
   2. **SFT Mix Balance Caused Three Cleanly Fixable Regressions:** Over-weighting `search→calc` (`5,000 wiki_calc` + `hotpot/drop`) vs. plain 1-hop (`5,000`) and abstention (`2,500`) caused `search → spurious calc()` on factual 1-hop (`w1_everest`: `calc("18 - 2")`) and abstain traps (`a_eiffel_purple`: `calc("1889 - 1887")`); keeping `conceptual_qa_direct` at only `6.1%` (`5k/81.6k`) pushed `direct_chat` into `search()`; and scalar multi-step `word_math_direct` (`6k` + `13.8k` GSM8K) overrode `let`-binding DSL syntax (`bindings: 100% → 0%`).
   3. **Confirmed `65M` World-Knowledge & Semantic Capacity Ceiling:** Even when `c_stack_queue` routed cleanly to direct no-tool chat, `65M` still hallucinated `"A stack is a singletoned object..."`, and `m_percent` / `m_coffee_cake` / `m_train_speed` mis-translated simple English quantities into wrong `calc()` formulas — confirming the need for **Stage 3.0's `300M` nested fast/slow loop probe** plus **`003_plan.md`'s `~156M–179M` scale-up and `20%` English Wikipedia pretraining**.
 
+### 5.11 Plan 003 Stage 3.0 Intermezzo — Arm 7 HRM-Style Fast/Slow Nested Outer-GRU (`300M` Tokens)
+
+Implemented `loop_mode: "nested_gru"` in [`src/pyrenoia/model/transformer.py`](../src/pyrenoia/model/transformer.py) (`4 + [[L(2)×2 → H(2)] × 2] + 4 = 20` effective layers, dual fast scratchpad `h_L` + slow plan `h_H` Outer-GRU states, `66.87M` params, [`train_arch_arm7_4_nested_2x2_2_x2_4_d640.yaml`](../configs/train_arch_arm7_4_nested_2x2_2_x2_4_d640.yaml)) and ran an exact `300M`-token (`ctx=2048`, `seed=1337`) A/B comparison against Arm 6 (`4 + [4×3] + 4`, `65.23M` params):
+
+| Arm (`d=640/1664`, `20` eff L) | Best BPB | `edu / cosmo / code / math` | `900→2288` Slope | `grammar` / `4-way` | `rep4(T0.7)` | `loop_cos` (`fast`) / `gate` | `wRMS` / `actRMS` | Speed / VRAM |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm 6 (`4+[4×3]+4`, `gru`)** | **`0.9130`** | `1.1525 / 0.7188 / 0.7128 / 1.0679` | `-0.1618` | **`87.5%`** / `37.5%` | **`9.1%`** | `0.882` / `0.710` | `0.086` / `14.9` | **`58.0k tok/s` / `5.87 GB`** |
+| **Arm 7 (`[[L2×2→H2]×2]`, `nested_gru`)** | `0.9149` | `1.1529 / 0.7191 / 0.7181 / 1.0696` | **`-0.1679`** | `84.4%` / **`41.7%`** | `19.5%` | `0.886` (`0.945`) / `0.689` | **`0.080` / `11.7`** | `54.6k tok/s` / `6.27 GB` |
+
+- **Takeaway:** Both fast (`gate=0.708`) and slow (`gate=0.670`) Outer-GRU loops remained active and stable (`wRMS=0.080`, `actRMS=11.7`, steepest `-0.1679` slope, `41.7%` 4-way), finishing essentially tied with Arm 6 (`+0.0019` BPB) at `-5.9%` throughput (`54.6k` vs `58.0k tok/s`). Because flat `Outer-GRU` is simpler, faster, and slightly ahead on `BPB` and `rep4`, **Plan 003 retains flat `Outer-GRU` (`4+[5×3]+5` / `4+[4×3]+4`) as the default** while keeping `nested_gru` available in `PyrenoiaLM`.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.
