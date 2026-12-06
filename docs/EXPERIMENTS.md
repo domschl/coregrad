@@ -562,6 +562,29 @@ We extended [`src/pyrenoia/train/grpo.py`](../src/pyrenoia/train/grpo.py) with s
 - **Gains:** `word_math` improved **`37.5% → 50.0%`** (`4/8`, fixing `m_carnot_direct` via `calc`), Gate 2 grounded retrieval improved **`50.0% → 58.9%`** (`53/90`) with **`0` hallucinated citations** (`2 → 0`), and `anti-fantasy abstention` held at **`100.0%` (`8/8`)**.
 - **Trade-offs / Remaining Gap:** Without replay anchoring, `live Wiki R@3` slipped `95.0% → 85.0%`, Gate 2 syntax slipped `100.0% → 97.9%` (one malformed `search(...)` trace on `w2_shakespeare_lifespan`), and `wiki_multihop_calc` remained `0.0%` (`0/8`) because `DROP`/`doc_calc` differed from multi-sentence Wikipedia bio/event year extraction + `calc()`. Next step: a short low-LR interleaved polish on `Stage B` adding Wikipedia-style `search -> calc` & direct formula `word_math` before any final KL-anchored RLVR pass.
 
+### 5.10 Plan 002 Stage 2.5 — Fast SFT Isolation Test (`v3_semantic` on `65M Stage A`, `+1.0B` Tokens)
+
+To isolate **SFT data quality** from **model scale (`65M`) and pretraining corpus mix** ahead of [`003_plan.md`](../plan/003_plan.md), we generated `21,497` verifier-gated semantic teacher trajectories via local `Qwen2.5-7B-Instruct-Q4_K_M` (`llama-server`, [`generate_semantic_sft.py`](../scripts/generate_semantic_sft.py)) with strict eval-benchmark blacklisting, live SQLite FTS5 / `InMemoryBM25` verification, `safe_dsl` verification, and `0` bad citations (`40,494` checked), assembled into `data/phase5_en_rag_v3_semantic/sft/` (`81,578` train / `1,664` val, `51.6%` teacher + `48.4%` clean GSM8K/SVAMP/DSL/logic/calc/retrieval, `p99=1,728` tok, `0.00% > 4096`), and ran an apples-to-apples `+1.0B` WSD cooldown (`334.5 min`, `best_bpb = 0.7764`, `loop_cos = 0.546`, `wRMS = 0.325` decaying cleanly) from archived `pyrenoia_65m_en_v2_stageA_plateau/best.pt`:
+
+| Benchmark Suite | Metric | `Stage B v2` (`9.5B`) | `Stage B' v3_semantic` (`9.5B`) | Delta |
+| --- | --- | :---: | :---: | :---: |
+| **Live Wiki (`209k` KB)** | Tool Syntax / Query Cleanliness | `100.0%` / `100.0%` | `100.0%` (`62/62`) / `97.1%` (`33/34`) | `0.0` / `-2.9pp` |
+| **Live Wiki (`209k` KB)** | Live Wikipedia `R@3` Hit | `95.0%` (`19/20`) | `90.0%` (`18/20`) | `-5.0pp` |
+| **Live Wiki (`209k` KB)** | **Wiki Multi-Hop + `calc` Acc** | `0.0%` (`0/8`) | **`75.0%` (`6/8`)** | **`+75.0pp`** |
+| **Live Wiki (`209k` KB)** | **Valid Citation Rate (Halluc)** | `80.0%` (`0h`) | **`95.0%` (`1h`)** | **`+15.0pp`** |
+| **Live Wiki (`209k` KB)** | Wiki 1-Hop Grounded Acc | `58.3%` (`7/12`) | `41.7%` (`5/12`) | `-16.6pp` |
+| **Live Wiki (`209k` KB)** | Word Math (`calc`) Acc | `37.5%` (`3/8`) | `25.0%` (`2/8`) | `-12.5pp` |
+| **Live Wiki (`209k` KB)** | Anti-Fantasy Abstention | `100.0%` (`8/8`) | `25.0%` (`2/8`) | `-75.0pp` |
+| **Live Wiki (`209k` KB)** | Direct Conceptual Chat | `75.0%` (`3/4`) | `0.0%` (`0/4`) | `-75.0pp` |
+| **Locked `pyrenoia-DSL`** | Overall (Bind / Logic / Pipe / Sym) | `100.0%` (`100/100/100/100`) | `75.0%` (`0/100/100/100`) | `-25.0pp` |
+| **Locked Gate 2** | Syntax / Calc / **Retr** / Cite / Abst | `100/100/50.0/96.7(2h)/100` | `100/98/` **`60.0%`** `/65.6(17h)/100` | **`+10.0pp` Retr** |
+| **Locked OOD** | SQuAD EM / **Cite** / Abst / GSM8K | `60.0%` / `70.0%` / `38.0%` / `16.0%` | `40.0%` / **`94.0%`** / `2.0%` / `12.0%` | **`+24.0pp` Cite** |
+
+- **Scientific Attribution & Direct Calibrations for `003_plan.md`:**
+  1. **SFT Data Proved Decisive on Multi-Hop + `calc` (`0% → 75%`):** Replacing regex-stripped queries and placeholder `<|think|>` immediately unlocked true 2-hop Wikipedia `search(A) → search(B) → calc()` (`w2_newton_einstein`, `w2_curie_lovelace`, `w2_darwin_age`, `w2_einstein_age`, `w2_curie_age`, `w2_shakespeare_lifespan`) and pushed OOD SQuAD citing to `94.0%` and Gate 2 retrieval to `60.0%`.
+  2. **SFT Mix Balance Caused Three Cleanly Fixable Regressions:** Over-weighting `search→calc` (`5,000 wiki_calc` + `hotpot/drop`) vs. plain 1-hop (`5,000`) and abstention (`2,500`) caused `search → spurious calc()` on factual 1-hop (`w1_everest`: `calc("18 - 2")`) and abstain traps (`a_eiffel_purple`: `calc("1889 - 1887")`); keeping `conceptual_qa_direct` at only `6.1%` (`5k/81.6k`) pushed `direct_chat` into `search()`; and scalar multi-step `word_math_direct` (`6k` + `13.8k` GSM8K) overrode `let`-binding DSL syntax (`bindings: 100% → 0%`).
+  3. **Confirmed `65M` World-Knowledge & Semantic Capacity Ceiling:** Even when `c_stack_queue` routed cleanly to direct no-tool chat, `65M` still hallucinated `"A stack is a singletoned object..."`, and `m_percent` / `m_coffee_cake` / `m_train_speed` mis-translated simple English quantities into wrong `calc()` formulas — confirming the need for **Stage 3.0's `300M` nested fast/slow loop probe** plus **`003_plan.md`'s `~156M–179M` scale-up and `20%` English Wikipedia pretraining**.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.
