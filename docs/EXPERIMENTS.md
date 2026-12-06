@@ -532,6 +532,30 @@ Following the Phase 5.4 quality audit ([`plan/002_plan.md`](../plan/002_plan.md)
 3. **Combining Width + `4 + [4×3] + 4` Interface Depth (Arm 6, `65.23M`) Wins Overall Without Loop Laziness:** Despite `20` effective layers receiving only `4.6 tok/param` at `300M` tokens, **Arm 6** (`d=640/1664, 4+[4×3]+4`) beat **Arm 5** by **`−0.0125 BPB`** across all 4 domains (`0.9130` vs `0.9255`), showed the **steepest late convergence drop** across `step 900 → 2288` (`1.0748 → 0.9932 → 0.9130`, **`−0.1618`** vs `−0.1597` for Arm 5 and `−0.1594` for Arm 4), cut `T=0.7` repetition to a sweep-best **`9%`**, and recorded the **most active Outer-GRU loop (`loop_cos = 0.882, gate = 0.71`)** — confirming `4 + [4×3] + 4` at `d=640` trains cleanly at `~58k tok/s` (`~5.0B tok/day`, `5.87 GB` VRAM) for Stage 2.3 scale-up.
 - **Design Takeaway for Plan 002 Scale-Up:** Lock **`d=640/1664, 4 + [4×3] + 4` (`65.23M` / `54.74M` non-emb, `20` eff. layers)** as the Stage 2.3 workhorse architecture (`ctx=4096`), paired with early `6.25%` Stage A procedural reasoning interleaving to keep direct gradient pressure on the recurrent reasoning core throughout pretraining.
 
+### 5.8 Phase 5.6 (Plan 002 Stage 2.3) — `65M` English-Only Scale-Up (`9.5B` Tokens, `ctx=4096`) & Open-KB Eval
+
+Using the Arm 6 winning topology (`pyrenoia-65m-4-4x3-4-d640-gru-4k`, `65.23M` / `54.74M` non-emb, `ctx=4096`, `5.87 GB` VRAM, `~50.4k tok/s`), we trained:
+- **Stage A WSD Plateau (`8.50B` tokens, `47.0h`, [`train_65m_en_v2_stageA_plateau.yaml`](../configs/train_65m_en_v2_stageA_plateau.yaml)):** `93.75%` English corpus + `6.25%` (`1/16`) unique-seed procedural reasoning stream (`88,742` packed rows, `363.49M` tokens, `1.46` epochs). Reached **`0.8690` best BPB** (`0.8700` final), `96.9%` grammar (`100.0%` peak at `62k`), `loop_cos = 0.805`, `gate = 0.66`.
+- **Stage B Interleaved Cosine Decay (`+1.00B` tokens, `5.56h`, [`train_65m_en_v2_stageB_decay.yaml`](../configs/train_65m_en_v2_stageB_decay.yaml)):** `75%` English replay + `25%` `phase5_en_rag_v2` SFT (`161,947` trajectories, `0` cite mismatches). Achieved a **new all-time project BPB record of `0.7753`** (`edu-en=1.0233`, `cosmo=0.5811`, `code=0.5958`, `finemath=0.9011`), `96.9%` grammar (`100.0%` at steps `4k/6.5k/7k/7.5k`), `66.7%` 4-way, **`loop_cos = 0.530` (`gate = 0.65`)**, `actRMS = 5.9`, and `rep4(T0/T.7) = 34%/11%`.
+
+| Benchmark Suite | Metric | `32M-GRU` (`3.5B`) | `65M Stage B` (`9.5B`) | Stage 2.5 Gate |
+| --- | --- | :---: | :---: | :---: |
+| **Live Wiki (`209k` KB)** | Tool Syntax / Query Cleanliness | `100.0%` / `100.0%` | **`100.0%` / `100.0%`** | `≥ 98%` / `≥ 95%` |
+| **Live Wiki (`209k` KB)** | Live Wikipedia `R@3` Hit | `90.0%` (`18/20`) | **`95.0%` (`19/20`)** | `≥ 85.0%` |
+| **Live Wiki (`209k` KB)** | Wiki 1-Hop Grounded Acc | `25.0%` (`3/12`) | **`58.3%` (`7/12`)** | `≥ 70.0%` |
+| **Live Wiki (`209k` KB)** | Wiki Multi-Hop + `calc` Acc | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `≥ 50.0%` |
+| **Live Wiki (`209k` KB)** | Valid Citation Rate (Halluc) | — (`0h`) | `80.0%` (**`0h`**) | `≥ 90%` (`≤ 1h`) |
+| **Live Wiki (`209k` KB)** | Word Math (`calc`) Acc | `37.5%` (`3/8`) | `37.5%` (`3/8`) | `≥ 75.0%` |
+| **Live Wiki (`209k` KB)** | Anti-Fantasy Abstention | `25.0%` (`2/8`) | **`100.0%` (`8/8`)** | `≥ 75.0%` |
+| **Live Wiki (`209k` KB)** | Direct Conceptual Chat | — | **`75.0%` (`3/4`)** | `≥ 75.0%` |
+| **Locked `pyrenoia-DSL`** | Overall (Bind / Logic / Pipe / Sym) | `98.8%` (`95%` logic) | **`100.0%` (`160/160`, `100%` all)** | `≥ 95.0%` |
+| **Locked Gate 2** | Syntax / Calc / Retr / Cite / Abst | `100/100/100/100(0h)/100` | `100/100/` **`50.0%`** `/96.7(2h)/100` | `≥ 98%` all |
+| **Locked OOD** | SQuAD EM / Cite / Abst / GSM8K | `56%` / `70%(0h)` / — / `10%` | **`60.0%`** / **`70.0%(0h)`** / `38.0%` / **`16.0%`** | — |
+
+- **Post-Stage-B Diagnostic — Exact Target for Stage 2.4 GRPO/RLVR:**
+  - `65M Stage B` shattered prior records across **`pyrenoia-DSL` (`100.0%`, `160/160`)**, **OOD SQuAD EM (`60.0%`)**, **OOD GSM8K (`16.0%`, `100%` syntax)**, **live Wikipedia `R@3` (`95.0%`)**, **anti-fantasy abstention (`100.0%`, `8/8`)**, and **1-hop grounded accuracy (`58.3%`, `+33.3pp`)**.
+  - Failure-trace inspection across Gate 2 (`50.0%`) and `eval_real_research.py` (`0/8` multihop+`calc`, `3/8` word math) pinpoints one clean policy defect: after `rag-hard-abstain` + `doc_calc` SFT, the model frequently **stops after reading two retrieved docs without calling `calc()`** (`ret_calc_eval_2`, `w2_newton_einstein`), **over-abstains on 1-hop misses** instead of issuing a second `search`, and **routes self-contained word math (`average speed`, `Carnot`) to `search()` instead of `calc()`**. This is the exact policy gap Stage 2.4 GRPO/RLVR targets.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.
