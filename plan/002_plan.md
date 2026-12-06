@@ -31,7 +31,7 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 
 1. **English-Only First (`16k` BPE Throughput Advantage):**
    - Use our `16k` BPE tokenizer (`~4×` sequence compression over UTF-8 bytes) while targeting English only — yielding **`~2.5–3×` higher effective token throughput per GPU-hour** on `1×` RTX 4070 Ti with zero cross-script capacity tax.
-   - Revisit tokenizer-free H-Net (`2 byte + [n_1 + loop + n_2] + 2 byte`) and multilingual expansion **only after** English-only clears the Stage 2.5 open-KB release gate.
+   - Revisit tokenizer-free H-Net (`2 byte + [n_1 + loop + n_2] + 2 byte`) and multilingual expansion **only after** English-only clears the Stage 2.6 open-KB release gate.
 
 2. **`n_1 + [loop] + n_2` Architecture Search:**
    - The `4×3` Outer-GRU loop already handles symbolic/multi-step reasoning well; the bottleneck is the semantic "glue" mapping human language into latent reasoning space (`n_1` full-context prelude layers) and back into fluent, faithful grounded prose (`n_2` full-context coda layers).
@@ -70,10 +70,11 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 | **Stage 2.1** | **6-Arm `n_1 + [4×3] + n_2` Architecture Search (`300M` tok/arm):** Completed in [`EXPERIMENTS.md §5.7`](../docs/EXPERIMENTS.md). At iso-`38.94M`, coda-heavy `2+[4×3]+4` (`0.9388`) beat `3+[4×3]+3` (`0.9424`) and `4+[4×3]+2` (`0.9460`); **Arm 6 (`d=640/1664`, `4+[4×3]+4`, `65.23M`)** combined width with deeper prelude+coda to sweep every metric: **`0.9130` BPB** (`−0.0125` vs. Arm 5), steepest `900→2288` slope (`−0.1618`), lowest `rep4(T0.7)=9%`, active loop (`loop_cos=0.882, gate=0.71`), and `58.0k tok/s` (`5.87 GB` VRAM). | **COMPLETED** |
 | **Stage 2.2** | **Tier 1+2 Enriched SFT (`phase5_en_rag_v2`) + Plateau Stream Generator:** Tier 1+2 SFT built (`161,947` train, `0` cite mismatches). Built Stage A unique-seed plateau reasoning memmap stream via [`prepare_plateau_reasoning_stream.py`](../scripts/prepare_plateau_reasoning_stream.py): `732,624` examples (`87.4%` fresh procedural / `12.6%` `1×` human) → **`88,742` packed `4096`-tok rows (`363.49M` total / `85.60M` trainable tokens, `459,512` cites audited, `0` mismatches)**. | **COMPLETED** |
 | **Stage 2.3** | **English Scale-Up (`65M d=640 4+[4×3]+4`, `ctx=4096`):** Completed [`EXPERIMENTS.md §5.8`](../docs/EXPERIMENTS.md) (`8.5B` Stage A `47.0h` → `0.8690` best BPB; `+1.0B` Stage B `5.56h` → **`0.7753` all-time best BPB**, `96.9%` grammar, `66.7%` 4-way, `loop_cos=0.530`). Eval hit **`100.0%` `pyrenoia-DSL` (`160/160`)**, **`60.0%` SQuAD EM**, **`16.0%` GSM8K**, **`95.0%` live Wiki `R@3`**, **`100.0%` anti-fantasy (`8/8`)**, and **`58.3%` Wiki 1-hop (`+33.3pp`)**; exposed post-retrieval `calc()` & over-abstention policy gap (`0/8` multihop+calc, `50%` Gate 2 retrieval). | **COMPLETED** |
-| **Stage 2.4** | **GRPO / RLVR Anti-Fantasy, Multi-Hop & Doc-Then-`calc` Polish:** Upgraded [`grpo.py`](../src/pyrenoia/train/grpo.py) with symmetric rewards + `DROP+calc`/`HotpotQA`/`hard_abstain` envs (`grpo_v2`: Gate 2 retrieval `50.0% → 58.9%` `0h`, `word_math` `37.5% → 50.0%`, `100%` abstention, but `R@3` `95% → 85%` & syntax `97.9%`). Next: targeted Wikipedia `search -> calc` + `word_math` replay polish from `Stage B/best.pt` before final RLVR. | **IN PROGRESS** |
-| **Stage 2.5** | **Open-KB Release Quality Gate:** Pass every threshold below on `simple_wiki_leads` (`209,666` articles) and live interactive `pyrenoia chat` (plus optional `20231101.en` top-`500k` Wikipedia leads check) before preparing PyPI / GitHub / HF `v1.0.0`. | **GATE** |
+| **Stage 2.4** | **GRPO / RLVR Diagnostic & Forensic Audit:** Upgraded [`grpo.py`](../src/pyrenoia/train/grpo.py) with symmetric rewards + `DROP+calc`/`HotpotQA`/`hard_abstain` envs (`grpo_v2`: Gate 2 retrieval `50.0% → 58.9%` `0h`, `word_math` `37.5% → 50.0%`, `100%` abstention, but `R@3` `95% → 85%` & syntax `97.9%`; logged in [`EXPERIMENTS.md §5.9`](../docs/EXPERIMENTS.md)). Forensic trace review confirmed polish/RLVR cannot fix root SFT template shortcuts + `65M` capacity saturation. | **COMPLETED** |
+| **Stage 2.5** | **Fast SFT Isolation Test (`v3_semantic` on `65M Stage A`, `1.0B` tok):** Build verifier-gated semantic teacher SFT (`data/phase5_en_rag_v3_semantic/sft/`) eliminating regex queries & single-span copy-paste, then run an apples-to-apples `+1.0B` WSD decay (`~5.5h`) from archived `pyrenoia_65m_en_v2_stageA_plateau` to isolate **SFT data gains** vs. **model scale / pretrain corpus limits** as the diagnostic gate for [`003_plan.md`](003_plan.md). | **NEXT** |
+| **Stage 2.6** | **Open-KB Release Quality Gate & `003_plan.md` Handoff:** Evaluate Stage 2.5 against the mandatory thresholds below; fold empirical lessons into [`003_plan.md`](003_plan.md) (English Wikipedia pretrain mix + `~155M–190M` scaled Outer-GRU core + semantic Stage A/B curriculum) if `65M` capacity remains below release bar. | **GATE** |
 
-### Stage 2.5 Mandatory Release Thresholds ([`scripts/eval_real_research.py`](../scripts/eval_real_research.py) + Interactive Verification)
+### Stage 2.6 Mandatory Release Thresholds ([`scripts/eval_real_research.py`](../scripts/eval_real_research.py) + Interactive Verification)
 - **Tool Syntax Validity:** `≥ 98.0%`
 - **Search Query Cleanliness:** `≥ 95.0%` *(zero hallucinated title prefixes)*
 - **Live Wikipedia `R@3` Hit Rate (`209k` KB):** `≥ 85.0%`
@@ -94,5 +95,34 @@ Following the Phase 5.4 live quality audit, public release (`v1.0.0`) was delibe
 | **SFT memorization during combined plateau training** | Strict `≤ 6.25%` plateau share fed mostly by unique-seed procedural tasks (`≤ 2` epochs total) + `25–30%` decay share (`~3` epochs). |
 | **Lazy Outer-GRU loop when `n_1 + n_2` grows** | Track `loop_cos` and `loop_gate_mean` in Stage 2.1; reject any topology where `loop_cos > 0.90` at convergence. |
 | **12 GB VRAM OOM at `ctx=4096` (`~100M–140M` model)** | Use `micro_batch` tuning + `activation_checkpointing` when scaling to `ctx=4096` in Stage 2.3. |
-| **Premature scope expansion** | Keep `v1.0.0` strictly English-only until Stage 2.5 passes live and locked thresholds; only then re-introduce H-Net byte / multi-language work under a future `003_plan.md`. |
+| **Premature scope expansion** | Keep `v1.0.0` strictly English-only until the open-KB quality gate (Stage 2.6 here or [`003_plan.md`](003_plan.md)) passes live and locked thresholds; defer H-Net byte / multi-language work until after `v1.0.0`. |
 | **Git hygiene** | Never write private paths or tokens into tracked files; run `check_hygiene.py`, `ruff`, and `pytest` on every code/doc change. |
+
+---
+
+## 5. Stage 2.5 Fast Isolation Test (Diagnostic Gate for [`003_plan.md`](003_plan.md))
+
+### 5.1 Why Polish / RLVR Alone Could Not Clear the Gate
+Post-Stage-B/C trace forensics across `runs/eval/real_research_65m_en_v2_stageB.json` and [`public_tools.py`](../src/pyrenoia/synthetic/public_tools.py) isolated **two distinct classes of root causes**:
+1. **Self-Inflicted SFT Shortcut Biases (`phase5_en_rag_v2/sft/`):**
+   - **Regex Stopword-Stripped Queries (`_build_search_query`):** Truncating to the first 7 non-stopwords dropped trailing entities on multi-entity questions (e.g., chopping `"Apollo 11"` off `w2_ww2_apollo`) and, via `DROP`, taught the model to route self-contained numeric problems (`m_train_speed`, `m_area_diff`, `m_carnot_direct`) into `search(...)` and then abstain.
+   - **Placeholder `<|think|>` + Single-Span Extractive Copy-Paste (`iter_squad_v2` / `iter_hotpotqa`):** Training on `"Docs X, Y establish that the answer is {ans}"` followed by `"{1 short span} — {verbatim 1st sentence} <|cite|>"` taught the model to answer only the first half of two-part questions (`w1_curie`, `w1_everest`, `w1_einstein`) and to terminate `2-hop` `search → search` chains without ever invoking `calc(...)` even when both dates were already retrieved (`w2_newton_einstein`).
+   - **Roleplay-Heavy Chat Mix (`smol-smoltalk`):** Diluted crisp analytical/conceptual definitions (`c_stack_queue`).
+2. **Model Scale & Pretraining World-Knowledge Ceiling (`65M` / `54.7M` Non-Emb + `0%` Pretrain Wikipedia):**
+   - Stage A saturated around `5.6B–8.5B` tokens (`0.8711 → 0.8700` BPB at `146 tok/param`), while `25%` synthetic `cosmo` dropped to `0.581` BPB vs. `1.023` on `edu-en`.
+   - Even with valid tool syntax, `65M` mis-bound `"15% of 320"` as `320 * (1/15)` (`m_percent`), lost the final addition step in `m_discount_tax`, and confused stacks/queues with hierarchical node trees (`c_stack_queue`).
+
+### 5.2 Controlled Isolation Protocol (`~1 Day` Total, Zero Base Re-Pretraining)
+Because `runs/pyrenoia_65m_en_v2_stageA_plateau/best.pt` (`8.5B` tokens) was archived **before** Stage B SFT annealing, we can measure the exact contribution of fixing SFT data while holding base weights, token budget, and schedule strictly constant:
+1. **Build `data/phase5_en_rag_v3_semantic/sft/` (100% Execution- & Citation-Verified Teacher SFT):**
+   - Use a strong local open-weights teacher offline on `1×` RTX 4070 Ti over Simple/English Wikipedia (`simple_wiki_leads`), HotpotQA, DROP, GSM8K/SVAMP, and core STEM/CS conceptual prompts, **strictly gated by deterministic verifiers** (`HybridMarkdownIndex` live hits, `safe_dsl` execution, exact `<|cite|>` `doc_id` + span grounding):
+     - **Entity-centric `search()` queries** (`search("World War II")` → `search("Apollo 11")`), replacing `_build_search_query` regex stripping.
+     - **Genuine causal `<|think|>` reasoning:** explicitly decomposing multi-part questions, extracting exact figures/facts per `doc_id`, identifying missing bridge entities or calculations, and verifying completeness before answering.
+     - **Multi-skill trajectories (`search → [search] → calc → synthesized prose`)** covering 1-hop multi-fact synthesis, 2-hop entity comparison, and 1/2-hop read-then-`calc` over real Wikipedia leads.
+     - **Sharp routing contrast pairs:** self-contained math/physics formulas (`calc` directly, never `search`), open-world factual lookup (`search`), entity-matched unanswerable traps (`abstain`), and concise analytical STEM/CS explanations (replacing wizard/persona SmolTalk).
+2. **Run `pyrenoia_65m_en_v2_stageB_v3_semantic` (`+1.0B` Tokens, `~5.5h`):**
+   - Branch from `runs/pyrenoia_65m_en_v2_stageA_plateau/best.pt` (`--init-optimizer`, cosine WSD decay `8.0e-4 → 8.0e-5`, `75%` English base replay + `25%` `v3_semantic` SFT, `loop_emb` weight decay active).
+3. **Evaluate & Calibrate [`003_plan.md`](003_plan.md):**
+   - Run all 4 benchmark suites (`eval_real_research.py`, `Gate 2`, `pyrenoia-DSL`, `OOD`) and compare side-by-side against `pyrenoia_65m_en_v2_stageB_decay`:
+     - Quantify which failure modes vanish purely from semantic SFT (`query cleanliness`, `wiki_1hop`, `wiki_multihop_calc`, `word_math` routing) vs. which remain bounded by `65M` compositional semantics and missing Wikipedia pretraining.
+     - Update [`003_plan.md`](003_plan.md) with any empirically discovered data ratios, trajectory length limits, or architecture tweaks before launching the full `003` run.
