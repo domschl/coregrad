@@ -556,6 +556,12 @@ Using the Arm 6 winning topology (`pyrenoia-65m-4-4x3-4-d640-gru-4k`, `65.23M` /
   - `65M Stage B` shattered prior records across **`pyrenoia-DSL` (`100.0%`, `160/160`)**, **OOD SQuAD EM (`60.0%`)**, **OOD GSM8K (`16.0%`, `100%` syntax)**, **live Wikipedia `R@3` (`95.0%`)**, **anti-fantasy abstention (`100.0%`, `8/8`)**, and **1-hop grounded accuracy (`58.3%`, `+33.3pp`)**.
   - Failure-trace inspection across Gate 2 (`50.0%`) and `eval_real_research.py` (`0/8` multihop+`calc`, `3/8` word math) pinpoints one clean policy defect: after `rag-hard-abstain` + `doc_calc` SFT, the model frequently **stops after reading two retrieved docs without calling `calc()`** (`ret_calc_eval_2`, `w2_newton_einstein`), **over-abstains on 1-hop misses** instead of issuing a second `search`, and **routes self-contained word math (`average speed`, `Carnot`) to `search()` instead of `calc()`**. This is the exact policy gap Stage 2.4 GRPO/RLVR targets.
 
+### 5.9 Phase 5.7 (Plan 002 Stage 2.4) — Targeted GRPO / RLVR Polish (`pyrenoia_65m_en_v2_stageC_grpo_v2`)
+
+We extended [`src/pyrenoia/train/grpo.py`](../src/pyrenoia/train/grpo.py) with symmetric abstention rewards (`+1.00 / -1.00`), process tool-routing rewards (`required_tools`, `forbidden_tools`, `min_searches`), and `341` real `DROP+calc` / `HotpotQA 2-hop` + `200` entity-matched `hard_abstain` environments, then ran `160` GRPO steps (`group_size=6`, `lr=1.5e-5`, `kl_beta=0.05`, `22.7 min`) from `pyrenoia_65m_en_v2_stageB_decay/best.pt`:
+- **Gains:** `word_math` improved **`37.5% → 50.0%`** (`4/8`, fixing `m_carnot_direct` via `calc`), Gate 2 grounded retrieval improved **`50.0% → 58.9%`** (`53/90`) with **`0` hallucinated citations** (`2 → 0`), and `anti-fantasy abstention` held at **`100.0%` (`8/8`)**.
+- **Trade-offs / Remaining Gap:** Without replay anchoring, `live Wiki R@3` slipped `95.0% → 85.0%`, Gate 2 syntax slipped `100.0% → 97.9%` (one malformed `search(...)` trace on `w2_shakespeare_lifespan`), and `wiki_multihop_calc` remained `0.0%` (`0/8`) because `DROP`/`doc_calc` differed from multi-sentence Wikipedia bio/event year extraction + `calc()`. Next step: a short low-LR interleaved polish on `Stage B` adding Wikipedia-style `search -> calc` & direct formula `word_math` before any final KL-anchored RLVR pass.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.

@@ -18,6 +18,8 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=1.5e-5)
     parser.add_argument("--kl-beta", type=float, default=0.05)
     parser.add_argument("--eval-interval", type=int, default=40)
+    parser.add_argument("--max-tool-turns", type=int, default=4)
+    parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--no-squad", action="store_true")
     args = parser.parse_args()
 
@@ -29,6 +31,8 @@ def main() -> int:
         lr=args.lr,
         kl_beta=args.kl_beta,
         eval_interval=args.eval_interval,
+        max_tool_turns=args.max_tool_turns,
+        max_new_tokens_per_turn=args.max_new_tokens,
         use_squad_v2=not args.no_squad,
     )
     train_grpo(cfg)
