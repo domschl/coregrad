@@ -95,6 +95,8 @@ Before starting Stage 3.2 training, review `pyrenoia_65m_en_v2_stageB_v3_semanti
 - [ ] **Query & Routing Attribution:** Did `v3_semantic` SFT eliminate self-contained math → `search()` mis-routing and 7-word query truncation on `65M`? *(If any category still leaks, tighten contrast pairs before building the Stage 3.A stream.)*
 - [ ] **`<|think|>` Length vs. `ctx=4096` Budget:** Check token length distribution of multi-hop `search → search → calc` traces so `k=3` Wikipedia leads + causal `<|think|>` never clip `<|cite|>` near `4096` tokens.
 - [ ] **Option B (`156M`, `20` eff L) vs. Option C (`179M`, `24` eff L):** Pick final topology based on live RTX 4070 Ti BF16 tok/s + VRAM benchmark and how severe `65M`'s remaining compositional gap is after Stage 2.5.
+- [ ] **Nested Fast/Slow Loop A/B Probe (`300M` tok, iso-param / iso-FLOP):** Compare flat `4 + [4×3] + 4` (`20` eff L) vs. HRM-style nested `4 + [[L(2)×2 → H(2)] × 2] + 4` (`20` eff L, dual `h_L` fast scratchpad + `h_H` slow plan Outer-GRU states) at `d=640` (`~65M`, `~90 min`) against Stage 2.1 Arm 6 (`0.9130` BPB baseline) before locking the Plan 003 core loop design.
+- [ ] **Semantic Objectives & Mixing Curriculum:** Decide after Stage 2.5 whether to enable Multi-Token Prediction (MTP) / prelude latent alignment (`EmbeddingGemma 2`) and upgrade Stage 3.A to a progressive 3-phase bridge-mixed curriculum (`5% → 12–15% → 30%` + non-tool analytical Q&A bridge prose).
 
 ---
 
@@ -102,7 +104,7 @@ Before starting Stage 3.2 training, review `pyrenoia_65m_en_v2_stageB_v3_semanti
 
 | Stage | Deliverable | Status |
 | --- | --- | :---: |
-| **Stage 3.0** | **Post-`2.5` Calibration & Hardware Benchmark:** Review [`002_plan.md` §5](002_plan.md) isolation test results; benchmark Option B (`156M`) vs. Option C (`179M`) throughput/VRAM at `ctx=4096` on `1×` RTX 4070 Ti; lock final config. | **PENDING `2.5`** |
+| **Stage 3.0** | **Post-`2.5` Calibration, Nested Fast/Slow `300M` Probe, & Hardware Benchmark:** Review [`002_plan.md` §5](002_plan.md) isolation test results; run a `300M`-token (`~90 min`) A/B probe comparing flat `4+[4×3]+4` vs. HRM-style nested fast/slow `4+[[L(2)×2→H(2)]×2]+4` at `d=640`; benchmark Option B (`156M`) vs. Option C (`179M`) throughput/VRAM at `ctx=4096`; lock final config & mixing schedule. | **PENDING `2.5`** |
 | **Stage 3.1** | **`wiki-en` Shard Tokenization & Semantic Stream Build:** Tokenize clean `wikimedia/wikipedia` (`20231101.en`) into `16k`-BPE `.bin` shards; build `ctx=4096` Stage 3.A semantic+procedural memmap stream + refined `v3_semantic` Stage 3.B dataset (`0` unverified citations/calcs). | **PENDING** |
 | **Stage 3.2** | **Stage 3.A Plateau (`12.0B` tok) + Stage 3.B Cooldown (`+1.5B` tok):** Train `pyrenoia_179m_en_v3` (or `156m`) end-to-end with live monitor tracking (`BPB`, `loop_cos`, `loop_gate`, `wRMS`, `actRMS`). | **PENDING** |
 | **Stage 3.3** | **Full Benchmark Audit & Optional Stage 3.C RLVR:** Run `eval_real_research.py` (`209k` Simple Wiki + optional `500k` Full Wiki leads), `Gate 2`, `pyrenoia-DSL`, `OOD`, and interactive `pyrenoia chat`; clear all Stage 2.6 / `v1.0.0` release thresholds (`≥70%` Wiki 1-hop, `≥50%` Wiki multihop+`calc`, `≥75%` word math, `≥75%` anti-fantasy, `≥75%` conceptual chat, `≥98%` Gate 2 & DSL). | **GATE** |
