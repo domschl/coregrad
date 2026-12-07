@@ -139,17 +139,38 @@ def main() -> int:
     parser.add_argument("--n-logic-dsl", type=int, default=4000)
     parser.add_argument("--n-calc", type=int, default=5000)
     parser.add_argument("--n-retrieval", type=int, default=6000)
+    parser.add_argument("--calibrated", action="store_true", help="Use Stage 2.5 calibrated proportions -> phase5_en_rag_v3_calibrated/sft")
     parser.add_argument("--seed", type=int, default=5503)
     args = parser.parse_args()
 
     paths = load_local_paths()
-    base_dir = paths.data_dir / "phase5_en_rag_v3_semantic"
-    teacher_dir = args.teacher_dir or (base_dir / "teacher_cache")
-    out_dir = args.out_dir or (base_dir / "sft")
+    src_base = paths.data_dir / "phase5_en_rag_v3_semantic"
+    teacher_dir = args.teacher_dir or (src_base / "teacher_cache")
+    if args.out_dir is not None:
+        out_dir = args.out_dir
+    elif args.calibrated:
+        out_dir = paths.data_dir / "phase5_en_rag_v3_calibrated" / "sft"
+    else:
+        out_dir = src_base / "sft"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    calibrated_weights: dict[str, float] = {
+        "wiki_1hop_multipart.jsonl": 2.0,
+        "abstain_entity_clean.jsonl": 2.0,
+        "conceptual_qa_direct.jsonl": 2.0,
+        "wiki_calc_1doc.jsonl": 1.5,
+        "wiki_calc_2doc.jsonl": 1.5,
+        "hotpot_drop_semantic.jsonl": 1.0,
+        "word_math_direct.jsonl": 1.5,
+    }
+    n_gsm8k_rep = 1 if args.calibrated else args.n_gsm8k_repeats
+    n_svamp_rep = 2 if args.calibrated else args.n_svamp_repeats
+    n_dsl = 14000 if args.calibrated and args.n_dsl == 10000 else args.n_dsl
+    n_calc = 4000 if args.calibrated and args.n_calc == 5000 else args.n_calc
 
     records: list[dict[str, object]] = []
     teacher_recs: list[dict[str, object]] = []
+    teacher_total_weighted = 0
 
     print("[1/4] Loading verifier-gated semantic teacher trajectories...", flush=True)
     for fname in _TEACHER_FILES:
@@ -175,10 +196,15 @@ def main() -> int:
                     skipped_bl += 1
                     continue
                 cat_recs.append(rec)
+        w = calibrated_weights.get(fname, float(args.teacher_repeats)) if args.calibrated else float(args.teacher_repeats)
+        full_reps = int(w)
+        frac = w - full_reps
+        weighted_cat = (cat_recs * full_reps) + cat_recs[: round(len(cat_recs) * frac)]
         note = f" (filtered {skipped_bl} eval-blacklist)" if skipped_bl else ""
-        print(f"  {fname:28s}: {len(cat_recs):,} x {args.teacher_repeats} = {len(cat_recs) * args.teacher_repeats:,}{note}", flush=True)
+        print(f"  {fname:28s}: {len(cat_recs):,} x {w:.2f} = {len(weighted_cat):,}{note}", flush=True)
         teacher_recs.extend(cat_recs)
-        records.extend(cat_recs * args.teacher_repeats)
+        teacher_total_weighted += len(weighted_cat)
+        records.extend(weighted_cat)
 
     print("[2/4] Loading clean GSM8K + SVAMP word math...", flush=True)
     cached = load_cached_public_tool_files()
@@ -187,18 +213,18 @@ def main() -> int:
         _turns_to_record("math-svamp", t)
         for t in iter_svamp_trajectories(cached.get("math-svamp", []), seed=args.seed + 1)
     ]
-    records.extend(gsm_unique * args.n_gsm8k_repeats)
-    records.extend(svamp_unique * args.n_svamp_repeats)
+    records.extend(gsm_unique * n_gsm8k_rep)
+    records.extend(svamp_unique * n_svamp_rep)
     print(
-        f"  math-gsm8k-clean: {len(gsm_unique):,} x {args.n_gsm8k_repeats} | "
-        f"math-svamp: {len(svamp_unique):,} x {args.n_svamp_repeats}",
+        f"  math-gsm8k-clean: {len(gsm_unique):,} x {n_gsm8k_rep} | "
+        f"math-svamp: {len(svamp_unique):,} x {n_svamp_rep}",
         flush=True,
     )
 
     print("[3/4] Generating varied procedural DSL, logic, calc, and retrieval core...", flush=True)
     dsl_recs = [
         _turns_to_record(f"dsl-{t.level}", t.turns)
-        for t in generate_dsl_tasks(args.n_dsl, seed=args.seed + 2, varied=True)
+        for t in generate_dsl_tasks(n_dsl, seed=args.seed + 2, varied=True)
     ]
     logic_recs = [
         _turns_to_record(f"dsl-logic-d{t.depth}", t.turns)
@@ -215,7 +241,7 @@ def main() -> int:
     ]
     calc_recs = [
         _turns_to_record(t.category, t.turns)
-        for t in generate_calc_tasks(args.n_calc, seed=args.seed + 4, varied=True)
+        for t in generate_calc_tasks(n_calc, seed=args.seed + 4, varied=True)
     ]
     ret_recs = [
         _turns_to_record(t.category, t.turns)
@@ -265,7 +291,7 @@ def main() -> int:
             for rec in subset:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    teacher_share = 100.0 * (len(teacher_recs) * args.teacher_repeats) / max(len(records), 1)
+    teacher_share = 100.0 * teacher_total_weighted / max(len(records), 1)
     print(
         f"Done -> {out_dir}: train={len(train_recs):,}, val={len(val_recs):,} "
         f"(teacher share={teacher_share:.1f}%)",

@@ -20,6 +20,7 @@ DEFAULT_TRAIN_TARGETS: dict[str, int] = {
     "cosmo": 1_300_000_000,
     "code-starcoder": 1_200_000_000,
     "finemath": 1_000_000_000,
+    "wiki-en": 3_500_000_000,
 }
 
 

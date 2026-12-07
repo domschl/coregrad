@@ -71,6 +71,7 @@ def main() -> int:
     parser.add_argument("--extra-edu", action="store_true", help="Download fineweb-edu shards 002 & 003")
     parser.add_argument("--smoltalk", action="store_true", help="Download HuggingFaceTB/smol-smoltalk")
     parser.add_argument("--squad-gsm8k", action="store_true", help="Download rajpurkar/squad_v2 and openai/gsm8k")
+    parser.add_argument("--wiki-en", action="store_true", help="Download wikimedia/wikipedia 20231101.en")
     parser.add_argument("--all", action="store_true", help="Download all recommended Phase 1–3 additions")
     args = parser.parse_args()
 
@@ -81,7 +82,8 @@ def main() -> int:
     do_edu = args.extra_edu or args.all
     do_smoltalk = args.smoltalk or args.all
     do_squad_gsm8k = args.squad_gsm8k or args.all
-    if not (do_edu or do_smoltalk or do_squad_gsm8k):
+    do_wiki_en = args.wiki_en
+    if not (do_edu or do_smoltalk or do_squad_gsm8k or do_wiki_en):
         parser.print_help()
         return 0
 
@@ -134,6 +136,21 @@ def main() -> int:
             repo_id="openai/gsm8k",
             filenames=sorted(gsm_files),
             license_name="MIT",
+            cache_root=paths.hf_cache_dir,
+        )
+
+    if do_wiki_en:
+        api = HfApi()
+        wiki_files = [
+            f
+            for f in api.list_repo_files("wikimedia/wikipedia", repo_type="dataset")
+            if f.startswith("20231101.en/") and f.endswith(".parquet")
+        ]
+        download_files(
+            name="wiki-en",
+            repo_id="wikimedia/wikipedia",
+            filenames=sorted(wiki_files),
+            license_name="cc-by-sa-4.0",
             cache_root=paths.hf_cache_dir,
         )
 

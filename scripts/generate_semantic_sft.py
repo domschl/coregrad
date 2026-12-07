@@ -944,6 +944,13 @@ def main() -> int:
     parser.add_argument("--pilot", type=int, default=0, help="Run N items per category into a fresh pilot dir")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=2501)
+    parser.add_argument("--n-wiki-1hop", type=int, default=5000)
+    parser.add_argument("--n-wiki-calc-1doc", type=int, default=2500)
+    parser.add_argument("--n-wiki-calc-2doc", type=int, default=2500)
+    parser.add_argument("--n-hotpot-drop", type=int, default=3500)
+    parser.add_argument("--n-word-math", type=int, default=3000)
+    parser.add_argument("--n-abstain", type=int, default=2500)
+    parser.add_argument("--n-conceptual", type=int, default=2500)
     args = parser.parse_args()
 
     paths = load_local_paths()
@@ -970,13 +977,13 @@ def main() -> int:
 
     client = TeacherClient(args.server_url)
     targets = {
-        "wiki_1hop_multipart": args.pilot or 5000,
-        "wiki_calc_1doc": (args.pilot + 1) // 2 if args.pilot else 2500,
-        "wiki_calc_2doc": args.pilot // 2 if args.pilot else 2500,
-        "hotpot_drop_semantic": args.pilot or 3500,
-        "word_math_direct": args.pilot or 3000,
-        "abstain_entity_clean": args.pilot or 2500,
-        "conceptual_qa_direct": args.pilot or 2500,
+        "wiki_1hop_multipart": args.pilot or args.n_wiki_1hop,
+        "wiki_calc_1doc": (args.pilot + 1) // 2 if args.pilot else args.n_wiki_calc_1doc,
+        "wiki_calc_2doc": args.pilot // 2 if args.pilot else args.n_wiki_calc_2doc,
+        "hotpot_drop_semantic": args.pilot or args.n_hotpot_drop,
+        "word_math_direct": args.pilot or args.n_word_math,
+        "abstain_entity_clean": args.pilot or args.n_abstain,
+        "conceptual_qa_direct": args.pilot or args.n_conceptual,
     }
 
     summary: dict[str, tuple[int, int, int]] = {}

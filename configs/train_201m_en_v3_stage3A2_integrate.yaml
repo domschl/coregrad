@@ -1,0 +1,38 @@
+# Plan 003 Stage 3.A2 — Cognitive Integration (201M v3 + MTP(2) + Align, +7.5B tokens)
+run_name: pyrenoia_201m_en_v3_stage3A2
+model_config: configs/model_201m_4_4x2_8_d1024_gru_4k_v3.yaml
+optimizer: muon
+total_tokens: 7500000000
+seq_len: 4096
+micro_batch: 2
+grad_accum: 16
+peak_lr: 6.0e-4
+min_lr: 6.0e-5
+muon_lr: 0.015
+weight_decay: 0.05
+grad_clip: 1.0
+warmup_fraction: 0.0
+decay_fraction: 0.0
+decay_style: cosine
+init_optimizer: true
+interleave_sft_jsonl: data/phase5_en_rag_v3_calibrated/stage3a_stream_4096
+interleave_sft_ratio: 0.125
+latent_align_dir: data/align_anchors_256
+latent_align_weight: 0.25
+latent_align_batch: 16
+latent_align_every: 2
+compile_model: true
+activation_checkpointing: false
+seed: 3002
+log_interval: 25
+eval_interval: 1000
+eval_val_batches: 16
+sample_count: 6
+sample_max_tokens: 112
+save_interval: 10000
+mixture:
+  edu-en: 0.45
+  wiki-en: 0.20
+  finemath: 0.15
+  code-starcoder: 0.12
+  cosmo: 0.08

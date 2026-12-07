@@ -17,7 +17,7 @@ pretrain:
     repo: HuggingFaceTB/cosmopedia
     revision: 0ae6ec63f91742bd2d1eaef4f02232c55d719385
     license: apache-2.0
-    weight: 0.25
+    weight: 0.08
     format: parquet
     text_column: text
     glob: "data/**/*.parquet"
@@ -35,7 +35,7 @@ pretrain:
     repo: codeparrot/github-code-clean
     revision: c48d40f9e70f0196f8236901ee35807f7d6c44c0
     license: permissive-per-file
-    weight: 0.05
+    weight: 0.00
     format: parquet
     text_column: code
     glob: "data/*.parquet"
@@ -44,10 +44,18 @@ pretrain:
     repo: HuggingFaceTB/finemath
     revision: e92b25a616738fe95dc186b64dfb19f9c8525594
     license: odc-by
-    weight: 0.13
+    weight: 0.15
     format: parquet
     text_column: text
     glob: "**/*.parquet"
+
+  wiki-en:
+    repo: wikimedia/wikipedia
+    license: cc-by-sa-4.0
+    weight: 0.20
+    format: parquet
+    text_column: text
+    glob: "20231101.en/*.parquet"
 
 tools_and_sft:
   tool-hermes:
