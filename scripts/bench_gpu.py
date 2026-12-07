@@ -14,12 +14,15 @@ from pathlib import Path
 import torch
 
 from pyrenoia.model import ModelConfig, PyrenoiaLM
+from pyrenoia.train.optim import build_optimizer
 
 
-def estimate_flops_per_token(cfg: ModelConfig, seq_len: int, non_emb_params: int) -> float:
-    # Standard 6*N dense matmul FLOPs + 12*L*H*D*T causal attention FLOPs (6x fwd+bwd)
-    dense_flops = 6.0 * non_emb_params
-    attn_flops = 6.0 * cfg.n_layer * cfg.n_heads * cfg.head_dim * seq_len
+def estimate_flops_per_token(model: PyrenoiaLM, cfg: ModelConfig, seq_len: int) -> float:
+    # Effective dense-equivalent matmul FLOPs across all effective_layers + causal attention FLOPs
+    per_block = sum(p.numel() for p in model.blocks[0].parameters())
+    eff_non_emb = cfg.effective_layers * per_block
+    dense_flops = 6.0 * eff_non_emb
+    attn_flops = 6.0 * cfg.effective_layers * cfg.n_heads * cfg.head_dim * seq_len
     return dense_flops + attn_flops
 
 
@@ -33,6 +36,7 @@ def run_bench(
     compile_model: bool,
     activation_ckpt: bool,
     peak_bf16_tflops: float,
+    optimizer_type: str = "muon",
 ) -> dict[str, float]:
     assert torch.cuda.is_available(), "CUDA GPU is required for bench_gpu.py"
     device = torch.device("cuda")
@@ -51,8 +55,12 @@ def run_bench(
     non_emb_params = model.num_parameters(non_embedding=True)
 
     train_model = torch.compile(model) if compile_model else model
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=True
+    optimizer = build_optimizer(
+        model,
+        optimizer_type=optimizer_type,
+        lr=6e-4,
+        muon_lr=0.015,
+        weight_decay=0.05,
     )
 
     x = torch.randint(0, cfg.vocab_size, (micro_batch, seq_len), device=device)
@@ -87,7 +95,7 @@ def run_bench(
     tokens_total = steps * grad_accum * micro_batch * seq_len
     tok_per_sec = tokens_total / dt
     peak_gb = torch.cuda.max_memory_allocated(device) / (1024**3)
-    flops_per_tok = estimate_flops_per_token(cfg, seq_len, non_emb_params)
+    flops_per_tok = estimate_flops_per_token(model, cfg, seq_len)
     achieved_tflops = (tok_per_sec * flops_per_tok) / 1e12
     mfu = achieved_tflops / peak_bf16_tflops * 100.0
     hrs_per_1b = (1e9 / tok_per_sec) / 3600.0
@@ -119,6 +127,7 @@ def main() -> int:
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--no-compile", action="store_true")
     parser.add_argument("--ckpt", action="store_true", help="Enable activation checkpointing")
+    parser.add_argument("--optimizer", type=str, default="muon", choices=["adamw", "muon"])
     parser.add_argument(
         "--peak-bf16-tflops",
         type=float,
@@ -165,6 +174,7 @@ def main() -> int:
             not args.no_compile,
             args.ckpt,
             args.peak_bf16_tflops,
+            args.optimizer,
         )
     return 0
 

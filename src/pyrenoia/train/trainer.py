@@ -59,6 +59,10 @@ class TrainConfig:
     init_optimizer: bool = False
     interleave_sft_jsonl: str | None = None
     interleave_sft_ratio: float = 0.0
+    latent_align_dir: str | None = None
+    latent_align_weight: float = 0.0
+    latent_align_batch: int = 16
+    latent_align_every: int = 2
     mixture: dict[str, float] = field(
         default_factory=lambda: {
             "edu-en": 0.45,
@@ -189,6 +193,47 @@ class _PackedSFTCycle:
         return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
 
 
+class _LatentAnchorBank:
+    """Memory-mapped precomputed semantic teacher embeddings for prelude/loop latent alignment."""
+
+    def __init__(self, anchor_dir: Path, *, seed: int = 1337) -> None:
+        self.train_ids = np.load(anchor_dir / "train_ids.npy", mmap_mode="r")
+        self.train_lens = np.load(anchor_dir / "train_lens.npy", mmap_mode="r")
+        self.train_embs = np.load(anchor_dir / "train_embs.npy", mmap_mode="r")
+        self.val_ids = np.load(anchor_dir / "val_ids.npy", mmap_mode="r")
+        self.val_lens = np.load(anchor_dir / "val_lens.npy", mmap_mode="r")
+        self.val_embs = np.load(anchor_dir / "val_embs.npy", mmap_mode="r")
+        self.n_train = len(self.train_ids)
+        self.n_val = len(self.val_ids)
+        self.rng = np.random.default_rng(seed)
+
+    def sample_train(
+        self, batch_size: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        idxs = self.rng.integers(0, self.n_train, size=batch_size)
+        ids = torch.from_numpy(np.array(self.train_ids[idxs], dtype=np.int64))
+        lens = torch.from_numpy(np.array(self.train_lens[idxs], dtype=np.int64))
+        embs = torch.from_numpy(np.array(self.train_embs[idxs], dtype=np.float32))
+        return (
+            ids.to(device, non_blocking=True),
+            lens.to(device, non_blocking=True),
+            embs.to(device, non_blocking=True),
+        )
+
+    def iter_val(
+        self, batch_size: int, max_items: int, device: torch.device
+    ) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        limit = min(self.n_val, max_items)
+        out: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        for s in range(0, limit, batch_size):
+            e = min(limit, s + batch_size)
+            ids = torch.from_numpy(np.array(self.val_ids[s:e], dtype=np.int64)).to(device)
+            lens = torch.from_numpy(np.array(self.val_lens[s:e], dtype=np.int64)).to(device)
+            embs = torch.from_numpy(np.array(self.val_embs[s:e], dtype=np.float32)).to(device)
+            out.append((ids, lens, embs))
+        return out
+
+
 def train_pretrain(
     cfg: TrainConfig,
     *,
@@ -312,6 +357,20 @@ def train_pretrain(
             flush=True,
         )
 
+    anchor_bank: _LatentAnchorBank | None = None
+    if cfg.latent_align_dir and cfg.latent_align_weight > 0.0:
+        if model_cfg.latent_align_dim <= 0:
+            raise ValueError("latent_align_dir requires model_cfg.latent_align_dim > 0")
+        align_path = Path(cfg.latent_align_dir)
+        if not align_path.is_absolute():
+            align_path = REPO_ROOT / align_path
+        anchor_bank = _LatentAnchorBank(align_path, seed=cfg.seed + start_step + 999)
+        print(
+            f"[latent-align] Loaded {anchor_bank.n_train:,} train / {anchor_bank.n_val:,} val anchors "
+            f"(w={cfg.latent_align_weight}, bsz={cfg.latent_align_batch}, every={cfg.latent_align_every} steps)",
+            flush=True,
+        )
+
     print(
         f"Starting {cfg.run_name} | {model_cfg.name} ({model.num_parameters()/1e6:.2f}M params) | "
         f"opt={cfg.optimizer} | steps={start_step:,}..{total_steps:,} "
@@ -386,6 +445,17 @@ def train_pretrain(
         vitals = model.compute_health_vitals(probe_x[:1, :256])
         vitals["rep4_t07"] = _mean_rep4(samples)
         vitals["rep4_t0"] = _mean_rep4(greedy_samples)
+        if anchor_bank is not None:
+            cos_vals: list[float] = []
+            with torch.no_grad():
+                for a_ids, a_lens, a_embs in anchor_bank.iter_val(
+                    max(1, cfg.latent_align_batch), max_items=256, device=dev
+                ):
+                    with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                        _, c_val = model.forward_latent_align(a_ids, a_lens, a_embs)
+                    cos_vals.append(float(c_val.item()))
+            if cos_vals:
+                vitals["align_cos"] = round(sum(cos_vals) / len(cos_vals), 4)
 
         logger.log_eval(
             step=cur_step,
@@ -399,9 +469,9 @@ def train_pretrain(
         logger.log_samples(step=cur_step, tokens_seen=cur_tokens, samples=samples)
         dom_str = " ".join(f"{k}={v:.3f}" for k, v in sorted(dom_bpb.items()))
         loop_str = (
-            f" | loop_cos={vitals['loop_cos']:.3f}" if "loop_cos" in vitals else ""
-        ) + (
-            f" gate={vitals['loop_gate_mean']:.2f}" if "loop_gate_mean" in vitals else ""
+            (f" | loop_cos={vitals['loop_cos']:.3f}" if "loop_cos" in vitals else "")
+            + (f" gate={vitals['loop_gate_mean']:.2f}" if "loop_gate_mean" in vitals else "")
+            + (f" align_cos={vitals['align_cos']:.3f}" if "align_cos" in vitals else "")
         )
         print(
             f"[eval step={cur_step:,} tok={cur_tokens/1e6:.1f}M] mean_bpb={mean_bpb:.4f} "
@@ -450,6 +520,12 @@ def train_pretrain(
                 scaled_loss = loss / cfg.grad_accum
             scaled_loss.backward()
             step_loss += float(scaled_loss.detach().item())
+
+        if anchor_bank is not None and (step % max(1, cfg.latent_align_every) == 0):
+            a_ids, a_lens, a_embs = anchor_bank.sample_train(cfg.latent_align_batch, device=dev)
+            with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                align_loss, _ = model.forward_latent_align(a_ids, a_lens, a_embs)
+            (cfg.latent_align_weight * align_loss).backward()
 
         is_log_step = step % cfg.log_interval == 0 or step == total_steps
         max_layer_gn: float | None = None

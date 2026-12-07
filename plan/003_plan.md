@@ -38,17 +38,18 @@ In `002`, sequential reasoning depth (`20` effective layers) was *not* the bottl
 | **Option A (Fallback)** | `5 + [5×3] + 5` | `896 / 2432` | `14 / 7` | `152.11M` | `137.43M` (`90.3%`) | `25` | `238.37M` | `~25k tok/s` (`~2.2B/day`) |
 | **Option B (Fast `d=1024`)** | `4 + [4×3] + 4` | `1024 / 2816` | `16 / 4` | `156.27M` | `139.49M` (`89.3%`) | `20` | `242.26M` | `~26–28k tok/s` (`~2.3B/day`) |
 | **Option C (Deep Loop)** | `4 + [5×3] + 5` | `1024 / 2816` | `16 / 4` | `178.82M` | `162.04M` (`90.6%`) | `24` | `287.36M` | `~21–23k tok/s` (`~1.9B/day`) |
-| **Option D (Recommended, Arm 8 Winner)** | **`4 + [4×2] + 8`** | **`1024 / 2816`** | **`16 / 4`** | **`201.37M`** | **`184.59M` (`91.7%`)** | **`20`** | **`242.26M`** | **`~26–28k tok/s` (`~2.3B/day`)** |
+| **Option D (Recommended, Arm 8 Winner)** | **`4 + [4×2] + 8`** | **`1024 / 2816`** | **`16 / 4`** | **`201.37M`** | **`184.59M` (`91.7%`)** | **`20`** | **`242.26M`** | **`26.4k tok/s` (`9.97 GB`, `mb=2`)** |
 
-> **Default Selection Reasoning (Updated Post-Arm 8/9):** In Stage 3.0's 4-arm iso-FLOP study ([`EXPERIMENTS.md §5.12`](../docs/EXPERIMENTS.md)), **`4 + [4×2] + 8` (`Arm 8`, `0.9089` BPB)** beat both `4 + [4×3] + 4` (`Arm 6`, `0.9130`) and `20L` Dense (`Arm 9`, `0.9100`) at identical `20` effective layers (`58.5k tok/s`). Scaling that winner to `d=1024` (**Option D, `201.37M` physical / `184.59M` non-emb**) delivers **`+45.1M` (`+32%`) more unique semantic/coda parameters than Option B** at the **exact same `tok/s`**, while retaining an active `4×2` Outer-GRU core. Before launching Stage 3.2, we will run a quick `ctx=4096` throughput/VRAM benchmark of **Option D** (`+` optional **Option C**) on the RTX 4070 Ti.
+> **Locked Selection (Post-Stage 3.0):** **Option D (`201.37M` physical / `184.59M` non-emb, `4+[4×2]+8`) + `MTP(2)` + `EmbeddingGemma 2` (`256d`) Latent Alignment** is locked. Live `ctx=4096` Muon benchmarking on RTX 4070 Ti confirmed Option D runs at **`26,402 tok/s`** (`9.97 GB` VRAM, `mb=2, ckpt=False`, zero OOM), matching Option B's speed while adding `+45.1M` (`+32%`) semantic parameters; and **Arm 10** (`EXPERIMENTS.md §5.13`) proved `MTP(2) + Align` improves `BPB` (`0.9089 → 0.9081`), `grammar` (`87.5% → 93.8%`), `rep4` (`46% → 13%`), and `actRMS` (`20.0 → 15.3`) with `0.810` held-out semantic alignment.
 
 ### 1.4 Optimizer & Width-Scaling Stability
 - **Muon Width Invariance:** In [`src/pyrenoia/train/optim.py`](../src/pyrenoia/train/optim.py), semi-orthogonal Newton-Schulz updates use aspect-ratio scaling `scale = max(1, d_out / d_in)**0.5`, which keeps spectral/activation update magnitude `O(muon_lr)` invariant to hidden width `d_model` (equilibrium matrix RMS scales cleanly as `~1 / sqrt(d_in)`). Thus **`muon_lr = 0.015, weight_decay = 0.05`** transfers directly from `d=640` to `d=1024` without explosion.
 - **AdamW Embedding / Norm Scaling:** Scale AdamW `peak_lr` gently with `1 / sqrt(d_model)` (`8.0e-4 → 6.0e-4`, `min_lr = 6.0e-5`), with `loop_emb` included in `decay_params` from step `0`.
 
-### 1.5 Stage 3.0 Architecture & Objective Probes (Before Locking `v3`)
-- **HRM-Style Fast/Slow Nested Outer-GRU Probe (`Arm 7`, `300M` tok, iso-param / iso-FLOP):** Test `loop_mode: "nested_gru"` (`4 + [[L(2)×2 → H(2)] × 2] + 4 = 20` eff layers at `d=640`) against Arm 6 (`4 + [4×3] + 4`, `0.9130` BPB) to evaluate whether dual-timescale fast scratchpad (`h_L`) + slow plan (`h_H`) states improve convergence and multi-step state tracking without throughput loss.
-- **Semantic Auxiliary Objectives (Under Consideration for Stage 3.2):** Multi-Token Prediction (`MTP`, `t+1..t+4` during training, zero inference cost) and/or prelude latent alignment against frozen `EmbeddingGemma 2` (`256d`) to encourage clause/concept-level representations beyond 1-token cross-entropy.
+### 1.5 Stage 3.0 Architecture & Objective Probes (Completed — Locked Into `v3`)
+- **HRM-Style Fast/Slow Nested Loop (`Arm 7`):** `0.9149` BPB vs Arm 6 `0.9130` → retained simpler/faster flat `Outer-GRU`.
+- **Iso-FLOP Loop-Allocation (`Arms 8–9`):** **`4 + [4×2] + 8` (`Arm 8`, `0.9089`)** beat `60%` loop (`0.9130`) and `20L` Dense (`0.9100`).
+- **Semantic Auxiliary Objectives (`Arm 10`):** **`MTP(2)` (`w=0.2`) + `EmbeddingGemma 2` (`256d`) Prelude/Loop Latent Alignment (`w=0.25`)** improved BPB (`0.9081`), boosted grammar (`93.8%`), cut repetition (`46% → 13%`), cooled `actRMS` (`20.0 → 15.3`), and reached `0.810` `val_align_cos` → **locked for Stage 3.2**.
 
 ---
 
@@ -101,7 +102,7 @@ Replacing Stage 3.A's flat `7.5% → 25%` jump with a progressive curriculum plu
 - [x] **`<|think|>` Length vs. `ctx=4096` Budget (Stage 2.5 Verified):** `21,497` teacher traces measured `p50=745`, `p95=1,524`, `p99=1,728`, `max=2,233` tokens (`0.00% > 4096`).
 - [x] **Nested Fast/Slow Loop A/B Probe (`Arm 7`, `300M` tok, iso-param / iso-FLOP):** Completed [`EXPERIMENTS.md §5.11`](../docs/EXPERIMENTS.md). `nested_gru` (`4+[[L(2)×2→H(2)]×2]+4`, `0.9149` BPB, `54.6k tok/s`, `6.27 GB`, `41.7%` 4-way) tied Arm 6 (`0.9130` BPB, `58.0k tok/s`, `5.87 GB`, `9.1%` `rep4`) within `0.0019` BPB with steeper slope (`-0.1679`) and cooler `actRMS` (`11.7` vs `14.9`), but did not beat flat `Outer-GRU` on BPB or speed → **retain flat `Outer-GRU` as Plan 003 default**.
 - [x] **Iso-FLOP Loop-Allocation Study (`Arm 8` & `Arm 9`, `300M` tok, `L=20`):** Completed [`EXPERIMENTS.md §5.12`](../docs/EXPERIMENTS.md). **`4 + [4×2] + 8` (`Arm 8`, `0.9089` BPB, `58.5k tok/s`, `5.99 GB`)** beat `60%` loop (`Arm 6`, `0.9130`), `nested_gru` (`Arm 7`, `0.9149`), and `20L` Dense (`Arm 9`, `0.9100`, `60.5k tok/s`), locking **`4 + [4×2] + 8` (`Option D`, `201.4M`)** as the leading Plan 003 candidate.
-- [ ] **Option D (`201M`, `4+[4×2]+8`) `ctx=4096` Hardware Benchmark + Auxiliary Objectives:** Measure live RTX 4070 Ti BF16 tok/s + VRAM at `ctx=4096` for Option D (`micro_batch=1..2`, `activation_checkpointing`) and finalize MTP / prelude latent alignment (`EmbeddingGemma 2`).
+- [x] **Option D (`201M`, `4+[4×2]+8`) `ctx=4096` Hardware Benchmark + Auxiliary Objectives (Stage 3.0 Completed):** Option D measured **`26,402 tok/s`** at `9.97 GB` (`mb=2, ckpt=False`, zero OOM); **Arm 10** validated `MTP(2) + EmbeddingGemma 2` latent alignment (`0.9081` BPB, `93.8%` grammar, `13%` `rep4`, `0.810` `val_align_cos`) → locked for Stage 3.2.
 
 ---
 
@@ -109,7 +110,7 @@ Replacing Stage 3.A's flat `7.5% → 25%` jump with a progressive curriculum plu
 
 | Stage | Deliverable | Status |
 | --- | --- | :---: |
-| **Stage 3.0** | **Post-`2.5` Calibration, `300M` Loop Probes (`Arms 7–9`), & Hardware Benchmark:** Stage 2.5 (`EXPERIMENTS.md §5.10`), `Arm 7` `nested_gru` (`§5.11`), and `Arms 8–9` iso-FLOP loop-allocation (`§5.12`: **`4+[4×2]+8` won at `0.9089` BPB**) are complete; next benchmark **Option D (`201M`, `4+[4×2]+8`)** at `ctx=4096` and lock MTP/latent alignment. | **IN PROGRESS** |
-| **Stage 3.1** | **`wiki-en` Shard Tokenization & Semantic Stream Build:** Tokenize clean `wikimedia/wikipedia` (`20231101.en`) into `16k`-BPE `.bin` shards; build `ctx=4096` Stage 3.A semantic+procedural memmap stream + refined `v3_semantic` Stage 3.B dataset (`0` unverified citations/calcs). | **PENDING** |
+| **Stage 3.0** | **Post-`2.5` Calibration, `300M` Loop Probes (`Arms 7–10`), & `ctx=4096` Benchmark:** Completed [`EXPERIMENTS.md §§5.10–5.13`](../docs/EXPERIMENTS.md). Locked **Option D (`201.37M`, `4+[4×2]+8`, `d=1024`) + `MTP(2)` + `EmbeddingGemma 2` Latent Alignment** (`26.4k tok/s` @ `ctx=4096`, `9.97 GB` VRAM) and the calibrated 3-phase bridge-mixed curriculum. | **COMPLETED** |
+| **Stage 3.1** | **`wiki-en` Shard Tokenization & Semantic Stream Build:** Tokenize clean `wikimedia/wikipedia` (`20231101.en`) into `16k`-BPE `.bin` shards; build `ctx=4096` Stage 3.A semantic+procedural memmap stream + refined `v3_semantic` Stage 3.B dataset (`0` unverified citations/calcs). | **NEXT** |
 | **Stage 3.2** | **Stage 3.A Plateau (`12.0B` tok) + Stage 3.B Cooldown (`+1.5B` tok):** Train `pyrenoia_179m_en_v3` (or `156m`) end-to-end with live monitor tracking (`BPB`, `loop_cos`, `loop_gate`, `wRMS`, `actRMS`). | **PENDING** |
 | **Stage 3.3** | **Full Benchmark Audit & Optional Stage 3.C RLVR:** Run `eval_real_research.py` (`209k` Simple Wiki + optional `500k` Full Wiki leads), `Gate 2`, `pyrenoia-DSL`, `OOD`, and interactive `pyrenoia chat`; clear all Stage 2.6 / `v1.0.0` release thresholds (`≥70%` Wiki 1-hop, `≥50%` Wiki multihop+`calc`, `≥75%` word math, `≥75%` anti-fantasy, `≥75%` conceptual chat, `≥98%` Gate 2 & DSL). | **GATE** |

@@ -46,6 +46,9 @@ class ModelConfig:
     loop_mode: str = "add"  # "add" | "rms_add" | "gru" | "nested_gru"
     inner_loops: int = 1
     inner_split: int | None = None
+    mtp_heads: int = 0
+    mtp_loss_weight: float = 0.2
+    latent_align_dim: int = 0
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -240,6 +243,28 @@ class PyrenoiaLM(nn.Module):
         if cfg.tie_embeddings:
             self.lm_head.weight = self.tok_emb.weight
 
+        self.mtp_heads: nn.ModuleList | None = (
+            nn.ModuleList(
+                [
+                    nn.Sequential(
+                        RMSNorm(cfg.d_model, eps=cfg.norm_eps),
+                        nn.Linear(cfg.d_model, cfg.d_model, bias=False),
+                        nn.SiLU(),
+                        nn.Linear(cfg.d_model, cfg.d_model, bias=False),
+                    )
+                    for _ in range(cfg.mtp_heads)
+                ]
+            )
+            if cfg.mtp_heads > 0
+            else None
+        )
+        self.latent_align_norm: RMSNorm | None = (
+            RMSNorm(cfg.d_model, eps=cfg.norm_eps) if cfg.latent_align_dim > 0 else None
+        )
+        self.latent_align_proj: nn.Linear | None = (
+            nn.Linear(cfg.d_model, cfg.latent_align_dim, bias=False) if cfg.latent_align_dim > 0 else None
+        )
+
         cos, sin = precompute_rope_freqs(cfg.head_dim, cfg.max_seq_len, cfg.rope_theta)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
@@ -325,9 +350,8 @@ class PyrenoiaLM(nn.Module):
             return checkpoint(block, x, cos, sin, use_reentrant=False)
         return block(x, cos, sin)
 
-    def forward(
-        self, idx: torch.Tensor, targets: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _forward_to_core(self, idx: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run token embedding, prelude, and recurrent core (stopping before coda layers)."""
         _, seq_len = idx.shape
         if seq_len > self.cfg.max_seq_len:
             raise ValueError(f"Sequence length {seq_len} exceeds max_seq_len {self.cfg.max_seq_len}")
@@ -339,65 +363,89 @@ class PyrenoiaLM(nn.Module):
         if self.cfg.n_loops == 1:
             for block in self.blocks:
                 x = self._run_block(block, x, cos, sin)
+            return x, cos, sin
+
+        start = self.cfg.loop_start
+        end = self.cfg.resolved_loop_end
+        for i in range(start):
+            x = self._run_block(self.blocks[i], x, cos, sin)
+        if self.use_gru_loop:
+            e0 = self.loop_e0_norm(x)
+            for loop_idx in range(self.cfg.n_loops):
+                s_norm = self.loop_s_norm(x)
+                cat_in = torch.cat((s_norm, e0), dim=-1)
+                z = torch.sigmoid(self.loop_gate_proj(cat_in))
+                h = s_norm + self.loop_in_proj(F.silu(cat_in))
+                if self.loop_emb is not None:
+                    h = h + self.loop_emb[loop_idx]
+                for i in range(start, end):
+                    h = self._run_block(self.blocks[i], h, cos, sin)
+                x = (1.0 - z) * x + z * h
+        elif self.use_nested_gru_loop:
+            mid = start + self.cfg.resolved_inner_split
+            e0 = self.loop_e0_norm(x)
+            h_high = x
+            h_low = x
+            for outer_idx in range(self.cfg.n_loops):
+                for inner_idx in range(self.cfg.inner_loops):
+                    s_low = self.loop_fast_s_norm(h_low)
+                    cond_low = self.loop_fast_h_norm(h_high) + e0
+                    cat_low = torch.cat((s_low, cond_low), dim=-1)
+                    z_low = torch.sigmoid(self.loop_fast_gate_proj(cat_low))
+                    cand_low = s_low + self.loop_fast_in_proj(F.silu(cat_low))
+                    if self.loop_emb is not None:
+                        cand_low = cand_low + self.loop_emb[outer_idx * self.cfg.inner_loops + inner_idx]
+                    for i in range(start, mid):
+                        cand_low = self._run_block(self.blocks[i], cand_low, cos, sin)
+                    h_low = (1.0 - z_low) * h_low + z_low * cand_low
+                s_high = self.loop_slow_s_norm(h_high)
+                s_low_out = self.loop_slow_l_norm(h_low)
+                cat_high = torch.cat((s_high, s_low_out), dim=-1)
+                z_high = torch.sigmoid(self.loop_slow_gate_proj(cat_high))
+                cand_high = s_high + self.loop_slow_in_proj(F.silu(cat_high))
+                if self.outer_loop_emb is not None:
+                    cand_high = cand_high + self.outer_loop_emb[outer_idx]
+                for i in range(mid, end):
+                    cand_high = self._run_block(self.blocks[i], cand_high, cos, sin)
+                h_high = (1.0 - z_high) * h_high + z_high * cand_high
+            x = h_high
         else:
-            start = self.cfg.loop_start
-            end = self.cfg.resolved_loop_end
-            for i in range(start):
-                x = self._run_block(self.blocks[i], x, cos, sin)
-            if self.use_gru_loop:
-                e0 = self.loop_e0_norm(x)
-                for loop_idx in range(self.cfg.n_loops):
-                    s_norm = self.loop_s_norm(x)
-                    cat_in = torch.cat((s_norm, e0), dim=-1)
-                    z = torch.sigmoid(self.loop_gate_proj(cat_in))
-                    h = s_norm + self.loop_in_proj(F.silu(cat_in))
-                    if self.loop_emb is not None:
-                        h = h + self.loop_emb[loop_idx]
-                    for i in range(start, end):
-                        h = self._run_block(self.blocks[i], h, cos, sin)
-                    x = (1.0 - z) * x + z * h
-            elif self.use_nested_gru_loop:
-                mid = start + self.cfg.resolved_inner_split
-                e0 = self.loop_e0_norm(x)
-                h_high = x
-                h_low = x
-                for outer_idx in range(self.cfg.n_loops):
-                    for inner_idx in range(self.cfg.inner_loops):
-                        s_low = self.loop_fast_s_norm(h_low)
-                        cond_low = self.loop_fast_h_norm(h_high) + e0
-                        cat_low = torch.cat((s_low, cond_low), dim=-1)
-                        z_low = torch.sigmoid(self.loop_fast_gate_proj(cat_low))
-                        cand_low = s_low + self.loop_fast_in_proj(F.silu(cat_low))
-                        if self.loop_emb is not None:
-                            cand_low = cand_low + self.loop_emb[outer_idx * self.cfg.inner_loops + inner_idx]
-                        for i in range(start, mid):
-                            cand_low = self._run_block(self.blocks[i], cand_low, cos, sin)
-                        h_low = (1.0 - z_low) * h_low + z_low * cand_low
-                    s_high = self.loop_slow_s_norm(h_high)
-                    s_low_out = self.loop_slow_l_norm(h_low)
-                    cat_high = torch.cat((s_high, s_low_out), dim=-1)
-                    z_high = torch.sigmoid(self.loop_slow_gate_proj(cat_high))
-                    cand_high = s_high + self.loop_slow_in_proj(F.silu(cat_high))
-                    if self.outer_loop_emb is not None:
-                        cand_high = cand_high + self.outer_loop_emb[outer_idx]
-                    for i in range(mid, end):
-                        cand_high = self._run_block(self.blocks[i], cand_high, cos, sin)
-                    h_high = (1.0 - z_high) * h_high + z_high * cand_high
-                x = h_high
-            else:
-                for loop_idx in range(self.cfg.n_loops):
-                    if self.loop_emb is not None:
-                        if self.cfg.loop_mode == "rms_add":
-                            x_rms = x.detach().pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-3)
-                            x = x + self.loop_emb[loop_idx] * x_rms
-                        else:
-                            x = x + self.loop_emb[loop_idx]
-                    for i in range(start, end):
-                        x = self._run_block(self.blocks[i], x, cos, sin)
-            for i in range(end, self.cfg.n_layer):
+            for loop_idx in range(self.cfg.n_loops):
+                if self.loop_emb is not None:
+                    if self.cfg.loop_mode == "rms_add":
+                        x_rms = x.detach().pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-3)
+                        x = x + self.loop_emb[loop_idx] * x_rms
+                    else:
+                        x = x + self.loop_emb[loop_idx]
+                for i in range(start, end):
+                    x = self._run_block(self.blocks[i], x, cos, sin)
+        return x, cos, sin
+
+    def forward_latent_align(
+        self, idx: torch.Tensor, lengths: torch.Tensor, target_embs: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Align post-core final-token hidden state against frozen semantic teacher embeddings."""
+        if self.latent_align_norm is None or self.latent_align_proj is None:
+            raise ValueError("forward_latent_align requires latent_align_dim > 0")
+        h_core, _, _ = self._forward_to_core(idx)
+        batch_idx = torch.arange(idx.size(0), device=idx.device)
+        last_idx = (lengths - 1).clamp(0, idx.size(1) - 1)
+        h_last = h_core[batch_idx, last_idx]
+        pred = F.normalize(self.latent_align_proj(self.latent_align_norm(h_last)).float(), dim=-1)
+        tgt = F.normalize(target_embs.float(), dim=-1)
+        cos_sim = (pred * tgt).sum(dim=-1).mean()
+        return 1.0 - cos_sim, cos_sim.detach()
+
+    def forward(
+        self, idx: torch.Tensor, targets: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        x, cos, sin = self._forward_to_core(idx)
+        if self.cfg.n_loops > 1:
+            for i in range(self.cfg.resolved_loop_end, self.cfg.n_layer):
                 x = self._run_block(self.blocks[i], x, cos, sin)
 
-        x = self.final_norm(x)
+        x_pre_norm = x
+        x = self.final_norm(x_pre_norm)
         logits = self.lm_head(x)
 
         loss = None
@@ -405,6 +453,23 @@ class PyrenoiaLM(nn.Module):
             loss = F.cross_entropy(
                 logits.reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=-100
             )
+            if self.training and self.mtp_heads is not None:
+                seq_len = idx.size(1)
+                mtp_losses: list[torch.Tensor] = []
+                for offset, head in enumerate(self.mtp_heads, start=1):
+                    if seq_len <= offset:
+                        break
+                    h_k = x_pre_norm[:, :-offset, :] + head(x_pre_norm[:, :-offset, :])
+                    logits_k = self.lm_head(self.final_norm(h_k))
+                    mtp_losses.append(
+                        F.cross_entropy(
+                            logits_k.reshape(-1, logits_k.size(-1)),
+                            targets[:, offset:].reshape(-1),
+                            ignore_index=-100,
+                        )
+                    )
+                if mtp_losses:
+                    loss = loss + self.cfg.mtp_loss_weight * (sum(mtp_losses) / len(mtp_losses))
         return logits, loss
 
     @torch.no_grad()

@@ -611,6 +611,22 @@ To test whether `4 + [4×3] + 4` (`60%` of FLOPs inside the shared loop) over-in
   1. **Light-Loop Coda-Heavy (`4 + [4×2] + 8`) Beat Both `60%` Loop AND `0%` Loop Dense:** Shifting compute from a `3×` loop to a `2×` loop + `8` unshared coda layers improved BPB by **`−0.0041`** over Arm 6 (`0.9089` vs `0.9130`) and **`−0.0011`** over `20L` Dense (`0.9100`), with the **steepest late slope (`−0.1683`)**, slightly faster throughput (`58.5k tok/s`), and almost identical VRAM (`5.99 GB`).
   2. **Complementarity of Dense Capacity + Loop Inductive Bias:** `20L` Dense beat `Arm 6` on knowledge/prose (`edu-en` `1.1477`, `finemath` `1.0587`) while looped cores (`Arm 6` `0.7128`, `Arm 8` `0.7180`) beat Dense (`0.7217`) on algorithmic `code-starcoder` and kept `actRMS` cooler (`14.9–20.0` vs `25.3`). **Arm 8 (`4+[4×2]+8`) combines both**, unlocking **`201.37M` (`184.59M` non-emb)** at `d=1024` for Plan 003 at the exact same `20` effective layers.
 
+### 5.13 Plan 003 Stage 3.0 — `d=1024` `ctx=4096` Hardware Benchmark & Arm 10 (`MTP(2) + Latent Alignment`)
+
+1. **`ctx=4096` RTX 4070 Ti Muon Benchmark (`TRITON_DEFAULT_FP_FUSION=1`, `4:1` GQA `16/4`, `rope_theta=50000`):**
+   - **Option D (`201.37M` / `184.59M` non-emb, `4+[4×2]+8`, `20` eff L):** `mb=2, ga=16, ckpt=False` ran at **`26,402 tok/s`** (`49.0 TFLOPS`, `30.6%` MFU, **`9.97 GB` peak VRAM**, `10.52 h / 1B tok`); `mb=1, ga=32, ckpt=False` ran at `25,077 tok/s` (`6.39 GB`).
+   - **Option B (`156.27M` / `139.49M` non-emb, `4+[4×3]+4`, `20` eff L):** `mb=1, ga=32, ckpt=False` ran at `25,061 tok/s` (`5.87 GB`). Option D delivers **`+45.1M` (`+32%`) more unique non-embedding parameters at identical/higher throughput** without activation checkpointing.
+2. **Arm 10 — `Arm 8 + MTP(2) + EmbeddingGemma 2 (256d)` Latent Alignment (`300M` Tokens):**
+   - Built `data/align_anchors_256/` (`98,000` train / `2,000` val `<=256`-tok passages encoded with frozen `google/embeddinggemma-2` BF16 `256d`).
+   - Added trunk-only `mtp_heads=2` (`w=0.2`, training-only) and post-core `forward_latent_align` (`w=0.25`, every `2` steps, `bsz=16`) in [`transformer.py`](../src/pyrenoia/model/transformer.py) & [`trainer.py`](../src/pyrenoia/train/trainer.py):
+
+| Arm (`d=640`, `4+[4×2]+8`) | **Best BPB** | `edu / cosmo / code / math` | **Grammar** | `rep4(T0/T.7)` | `actRMS` | `val_align_cos` | Speed / VRAM |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm 8 (Baseline NTP)** | `0.9089` | `1.1479 / 0.7104 / 0.7180 / 1.0592` | `87.5%` | `82% / 46%` | `20.0` | — | **`58.5k tok/s` / `5.99 GB`** |
+| **Arm 10 (`+MTP(2) + Align`)** | **`0.9081`** | **`1.147 / 0.711 / 0.716 / 1.059`** | **`93.8%`** | **`63% / 13%`** | **`15.3`** | **`0.810`** (`-0.011→0.810`) | `51.0k tok/s` / `6.66 GB` |
+
+- **Decision for Plan 003:** Both `MTP(2)` and `EmbeddingGemma 2` latent alignment improved validation BPB (`0.9089 → 0.9081`), boosted grammar (`+6.3pp` to **`93.8%`**), slashed repetition (`T=0.7`: `46% → 13%`), cooled `actRMS` (`20.0 → 15.3`), and reached `0.810` held-out semantic alignment at only `12.8%` speed cost → **lock Option D (`201.37M`, `4+[4×2]+8`, `d=1024`) + `MTP(2)` + `EmbeddingGemma 2` latent alignment** for Plan 003 Stage 3.2.
+
 ### Remaining Optional Phase 4A Ablations
 - Cognitive Core Purity A/B (`25m` pretrained with `0%` web/encyclopedic `edu-en` vs. `45% edu-en`).
 - GQA KV-Bank scaling check on `45m` / `32m-looped16-gru`.

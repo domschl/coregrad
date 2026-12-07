@@ -1,0 +1,18 @@
+# Plan 003 Option D (Arm 8 Winner Scaled to d=1024): 4 + [4x2] + 8 = 20 eff layers (201.37M, Outer GRU, ctx=4096)
+name: pyrenoia-201m-4-4x2-8-d1024-gru-4k
+vocab_size: 16384
+max_seq_len: 4096
+n_layer: 16
+d_model: 1024
+n_heads: 16
+n_kv_heads: 4
+d_ff: 2816
+rope_theta: 50000.0
+norm_eps: 1.0e-6
+qk_norm: true
+tie_embeddings: true
+n_loops: 2
+loop_start: 4
+loop_end: 8
+loop_step_embed: true
+loop_mode: gru
